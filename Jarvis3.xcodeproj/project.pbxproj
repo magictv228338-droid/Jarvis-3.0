@@ -1,0 +1,264 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+		00000000000000000000000A = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App;
+			sourceTree = "<group>";
+			exceptions = (000000000000000000000010, );
+		};
+		00000000000000000000000B = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Core;
+			sourceTree = "<group>";
+		};
+		00000000000000000000000C = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = CoreIOS;
+			sourceTree = "<group>";
+		};
+		00000000000000000000000D = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Features;
+			sourceTree = "<group>";
+		};
+		00000000000000000000000E = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Integrations;
+			sourceTree = "<group>";
+		};
+		00000000000000000000000F = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Tests/UITests;
+			sourceTree = "<group>";
+		};
+		000000000000000000000010 = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (Info.plist, );
+			target = 000000000000000000000014;
+		};
+		00000000000000000000003C = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				SWIFT_ENABLE_BARE_SLASH_REGEX = YES;
+				OTHER_SWIFT_FLAGS = "$(inherited) -enable-bare-slash-regex";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+				CODE_SIGN_STYLE = Automatic;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				ENABLE_TESTABILITY = YES;
+			};
+			name = Debug;
+		};
+		00000000000000000000003D = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				SWIFT_ENABLE_BARE_SLASH_REGEX = YES;
+				OTHER_SWIFT_FLAGS = "$(inherited) -enable-bare-slash-regex";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				TARGETED_DEVICE_FAMILY = 1;
+				CODE_SIGN_STYLE = Automatic;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+				ENABLE_TESTABILITY = NO;
+			};
+			name = Release;
+		};
+		00000000000000000000003E = {
+			isa = XCConfigurationList;
+			buildConfigurations = (00000000000000000000003C, 00000000000000000000003D, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		00000000000000000000001E = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = Jarvis3.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		000000000000000000000028 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000029 = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00000000000000000000002A = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000046 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = app.personal.jarvis3.voice;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				INFOPLIST_FILE = App/Info.plist;
+				GENERATE_INFOPLIST_FILE = NO;
+			};
+			name = Debug;
+		};
+		000000000000000000000047 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = app.personal.jarvis3.voice;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				INFOPLIST_FILE = App/Info.plist;
+				GENERATE_INFOPLIST_FILE = NO;
+			};
+			name = Release;
+		};
+		000000000000000000000048 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (000000000000000000000046, 000000000000000000000047, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		000000000000000000000014 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 000000000000000000000048;
+			buildPhases = (000000000000000000000028, 000000000000000000000029, 00000000000000000000002A, );
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (00000000000000000000000A, 00000000000000000000000B, 00000000000000000000000C, 00000000000000000000000D, 00000000000000000000000E, );
+			name = Jarvis3;
+			productName = Jarvis3;
+			productReference = 00000000000000000000001E;
+			productType = "com.apple.product-type.application";
+		};
+		00000000000000000000001F = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.cfbundle;
+			includeInIndex = 0;
+			path = JarvisUITests.xctest;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		00000000000000000000002C = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00000000000000000000002D = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		00000000000000000000002E = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		000000000000000000000050 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = app.personal.jarvis3.voice.uitests;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				GENERATE_INFOPLIST_FILE = YES;
+				TEST_TARGET_NAME = Jarvis3;
+			};
+			name = Debug;
+		};
+		000000000000000000000051 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = app.personal.jarvis3.voice.uitests;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				GENERATE_INFOPLIST_FILE = YES;
+				TEST_TARGET_NAME = Jarvis3;
+			};
+			name = Release;
+		};
+		000000000000000000000052 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (000000000000000000000050, 000000000000000000000051, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		000000000000000000000015 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 000000000000000000000052;
+			buildPhases = (00000000000000000000002C, 00000000000000000000002D, 00000000000000000000002E, );
+			buildRules = ();
+			dependencies = (000000000000000000000033, );
+			fileSystemSynchronizedGroups = (00000000000000000000000F, );
+			name = JarvisUITests;
+			productName = JarvisUITests;
+			productReference = 00000000000000000000001F;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		000000000000000000000032 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 000000000000000000000001;
+			proxyType = 1;
+			remoteGlobalIDString = 000000000000000000000014;
+			remoteInfo = Jarvis3;
+		};
+		000000000000000000000033 = {
+			isa = PBXTargetDependency;
+			target = 000000000000000000000014;
+			targetProxy = 000000000000000000000032;
+		};
+		000000000000000000000003 = {
+			isa = PBXGroup;
+			children = (00000000000000000000001E, 00000000000000000000001F, );
+			name = Products;
+			sourceTree = "<group>";
+		};
+		000000000000000000000002 = {
+			isa = PBXGroup;
+			children = (00000000000000000000000A, 00000000000000000000000B, 00000000000000000000000C, 00000000000000000000000D, 00000000000000000000000E, 00000000000000000000000F, 000000000000000000000003, );
+			sourceTree = "<group>";
+		};
+		000000000000000000000001 = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2600;
+				TargetAttributes = {
+					000000000000000000000015 = {
+						TestTargetID = 000000000000000000000014;
+					};
+				};
+			};
+			buildConfigurationList = 00000000000000000000003E;
+			developmentRegion = ru;
+			knownRegions = (ru, Base, );
+			mainGroup = 000000000000000000000002;
+			productRefGroup = 000000000000000000000003;
+			projectDirPath = "";
+			projectRoot = "";
+			preferredProjectObjectVersion = 77;
+			targets = (000000000000000000000014, 000000000000000000000015, );
+		};
+	};
+	rootObject = 000000000000000000000001;
+}
