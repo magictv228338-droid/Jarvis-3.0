@@ -12,7 +12,8 @@ xcodebuild -project Jarvis3.xcodeproj -scheme Jarvis3 -configuration Release \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ENABLE_DEBUG_DYLIB=NO ARCHS=arm64 build
 app="$dir/Derived/Build/Products/Release-iphoneos/Jarvis3.app"
 test -x "$app/Jarvis3"
-xcrun lipo -verify_arch arm64 "$app/Jarvis3"
+# Apple's lipo treats every argument after -verify_arch as an architecture.
+xcrun lipo "$app/Jarvis3" -verify_arch arm64
 plutil -lint "$app/Info.plist"
 test ! -f "$app/embedded.mobileprovision"
 mkdir -p "$dir/Payload"

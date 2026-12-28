@@ -58,6 +58,14 @@ def archive(info=None, image=None, mode=0o100755, extras=(), fmt=plistlib.FMT_BI
     return source
 
 
+class PackagingCLI(unittest.TestCase):
+    def test_lipo_architecture_arguments_are_last(self):
+        import shlex
+        lines = (ROOT / "Scripts/package-ipa.sh").read_text().splitlines()
+        commands = [shlex.split(line) for line in lines if line.strip().startswith("xcrun lipo ")]
+        self.assertEqual(commands, [["xcrun", "lipo", "$app/Jarvis3", "-verify_arch", "arm64"]])
+
+
 class PackageValidation(unittest.TestCase):
     def test_command_line_without_writing_any_packages(self):
         source = archive()
