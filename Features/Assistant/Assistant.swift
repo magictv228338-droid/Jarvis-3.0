@@ -233,6 +233,8 @@ enum Phase: String {
   }
   private func resetTurn() {
     generation = UUID()
+    // Tickets belong to one generation. An old prompt cannot resolve after reset.
+    gate = Gate()
     if receiving { apiState = "Запрос отменён" }
     work?.cancel()
     work = nil
@@ -387,6 +389,9 @@ enum Phase: String {
     let prior = reply
     let prefix = prior.isEmpty ? "Groq • " : prior + "\n\nGroq • "
     let concise = performance.mode == .eco || brief
+    if performance.mode == .maximum && waitingForSpeechSince != nil {
+      short.preparePlayback()
+    }
     work = Task { [weak self, provider] in
       guard let self, generation == id, !Task.isCancelled else { return }
       activeRequests += 1

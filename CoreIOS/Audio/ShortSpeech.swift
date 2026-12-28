@@ -320,6 +320,15 @@ enum AudioAccess {
     }
   }
 
+  // Prepare only after a confirmed spoken request. Never activate audio here.
+  func preparePlayback() {
+    if synth == nil {
+      synth = AVSpeechSynthesizer()
+      synth?.delegate = self
+      synth?.usesApplicationAudioSession = true
+    }
+  }
+
   func say(_ text: String, voice: String, completion: @escaping () -> Void) -> Bool {
     guard !Task.isCancelled, !starting, !text.isEmpty, utterance == nil, engine == nil, task == nil,
       UIApplication.shared.applicationState == .active
@@ -355,11 +364,7 @@ enum AudioAccess {
     u.voice = chosen
     utterance = u
     onDone = completion
-    if synth == nil {
-      synth = AVSpeechSynthesizer()
-      synth?.delegate = self
-      synth?.usesApplicationAudioSession = true
-    }
+    preparePlayback()
     synth?.speak(u)
     return true
   }

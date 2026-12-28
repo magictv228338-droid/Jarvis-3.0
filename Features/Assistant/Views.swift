@@ -12,7 +12,7 @@ struct AssistantView: View {
     VStack {
       ScrollView {
         VStack(spacing: 18) {
-          Text("JARVIS  /  3.0").font(.caption.monospaced()).tracking(4).foregroundStyle(.cyan)
+          Text("JARVIS  /  4.0").font(.caption.monospaced()).tracking(4).foregroundStyle(.cyan)
           if !editing && !model.busy && !model.voiceActive {
             Button {
               editing = false
@@ -427,7 +427,11 @@ struct SettingsView: View {
           }
         )
       ).disabled(!model.hasKey).accessibilityIdentifier("groqEnable")
-      Toggle("Краткие ответы", isOn: $model.brief)
+      if model.performance.mode == .eco {
+        LabeledContent("Краткие ответы", value: "Включены в экономичном режиме")
+      } else {
+        Toggle("Краткие ответы", isOn: $model.brief)
+      }
       Text(
         "Запущено запросов Groq за сеанс — \(model.requests), без учёта повторов. Точный остаток квоты неизвестен."
       )

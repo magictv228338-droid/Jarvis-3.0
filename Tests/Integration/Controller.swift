@@ -21,6 +21,7 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
   var microphoneActive = false
   var sessionActive: Bool? = false
   func purgeIdleResources() {}
+  func preparePlayback() {}
   var outputChanged: ((VoiceOutput) -> Void)?
   var onInactive: (() -> Void)?
   var watchingChanged: ((Bool) -> Void)?
