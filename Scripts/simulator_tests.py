@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import uuid
 from contextlib import contextmanager
 
@@ -73,10 +74,6 @@ def simulator(requested):
     if owned in existing:
         raise ValueError("simctl вернул UDID существующего устройства. Тесты отменены.")
     try:
-        # Do not let XCTest initialize Accessibility during the first boot.
-        print("Ожидаю завершения первой загрузки симулятора.", flush=True)
-        subprocess.run(["xcrun", "simctl", "bootstatus", owned, "-b"],
-                       check=True, timeout=360)
         yield owned
     finally:
         # A failed build can leave the simulator shut down already.
@@ -119,12 +116,31 @@ def run(root, requested):
     bundle = build / f"JarvisUITests-{uuid.uuid4().hex}.xcresult"
     with simulator(requested) as selected:
         print(f"Результаты UI-тестов будут в {bundle}", flush=True)
-        subprocess.run([
+        command = [
             "xcodebuild", "-project", "Jarvis3.xcodeproj", "-scheme", "Jarvis3",
-            "-derivedDataPath", str(build / "Derived"), "-resultBundlePath", str(bundle),
+            "-derivedDataPath", str(build / "Derived"),
             "-destination", f"platform=iOS Simulator,id={selected}",
-            "-parallel-testing-enabled", "NO", "-configuration", "Debug", "test",
-        ], cwd=root, check=True, timeout=1800)
+            "-configuration", "Debug",
+        ]
+        action = "test"
+        budget = 1800
+        if requested is None:
+            # Compile once while the disposable simulator is shut down. Keep the
+            # same destination and products for the test action. Never retry a failure.
+            print("Собираю приложение и UI-тесты до загрузки симулятора.", flush=True)
+            started = time.monotonic()
+            subprocess.run(command + ["build-for-testing"], cwd=root, check=True, timeout=budget)
+            budget = max(1, budget - (time.monotonic() - started))
+            print("Ожидаю завершения первой загрузки симулятора.", flush=True)
+            subprocess.run(["xcrun", "simctl", "bootstatus", selected, "-b"],
+                           check=True, timeout=360)
+            # bootstatus confirms boot, not XCTest's Accessibility connection.
+            action = "test-without-building"
+        print(f"Запускаю XCTest ({action}). Требуется не менее {minimum} тестов.", flush=True)
+        subprocess.run(command + [
+            "-resultBundlePath", str(bundle),
+            "-parallel-testing-enabled", "NO", action,
+        ], cwd=root, check=True, timeout=budget)
         data = output("xcrun", "xcresulttool", "get", "test-results", "summary",
                       "--path", str(bundle))
         check_summary(json.loads(data), minimum)

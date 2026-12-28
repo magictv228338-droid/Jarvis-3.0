@@ -62,7 +62,14 @@ class SimulatorTests(unittest.TestCase):
         if args[0] == "xcodebuild":
             self.assertTrue(kwargs["check"])
             self.assertEqual(kwargs["cwd"], self.root)
-            self.assertEqual(args[-1], "test")
+            if args[-1] == "build-for-testing":
+                self.assertNotIn("-resultBundlePath", args)
+                self.assertIn("platform=iOS Simulator,id="+NEW, args)
+                if self.fail_at == "compile":
+                    raise subprocess.CalledProcessError(65, args)
+                return subprocess.CompletedProcess(args, 0)
+            expected = "test" if "platform=iOS Simulator,id="+OLD in args else "test-without-building"
+            self.assertEqual(args[-1], expected)
             if self.fail_at == "test":
                 raise subprocess.CalledProcessError(65, args)
             return subprocess.CompletedProcess(args, 0)
@@ -99,7 +106,37 @@ class SimulatorTests(unittest.TestCase):
             ["xcrun", "simctl", "bootstatus", NEW, "-b"],
             ["xcrun", "simctl", "shutdown", NEW],
             ["xcrun", "simctl", "delete", NEW]])
-        self.assertFalse(any(c[0] == "xcodebuild" for c in self.calls))
+        self.assertEqual([c[-1] for c in self.calls if c[0] == "xcodebuild"], ["build-for-testing"])
+
+    def test_compile_precedes_boot_and_executes_exact_same_products_once(self):
+        sim.run(self.root, None)
+        compile_cmd, boot, test_cmd = self.calls[2:5]
+        self.assertEqual(compile_cmd[-1], "build-for-testing")
+        self.assertEqual(boot, ["xcrun", "simctl", "bootstatus", NEW, "-b"])
+        self.assertEqual(test_cmd[-1], "test-without-building")
+        self.assertEqual(len([c for c in self.calls if c[0] == "xcodebuild"]), 2)
+        for flag in ("-project", "-scheme", "-destination", "-configuration", "-derivedDataPath"):
+            self.assertEqual(compile_cmd[compile_cmd.index(flag)+1],
+                             test_cmd[test_cmd.index(flag)+1])
+        self.assertEqual(test_cmd[test_cmd.index("-parallel-testing-enabled")+1], "NO")
+        self.assertFalse(any("only-testing" in arg or "skip-testing" in arg for arg in test_cmd))
+
+    def test_compile_failure_does_not_boot_or_use_stale_products(self):
+        self.fail_at = "compile"
+        with self.assertRaises(subprocess.CalledProcessError):
+            sim.run(self.root, None)
+        self.assertEqual([c[-1] for c in self.calls if c[0] == "xcodebuild"], ["build-for-testing"])
+        self.assertFalse(any("bootstatus" in c for c in self.calls))
+        self.assertEqual(self.calls[-1], ["xcrun", "simctl", "delete", NEW])
+
+    def test_runner_failure_propagates_once_without_retry_or_summary(self):
+        self.fail_at = "test"
+        with self.assertRaises(subprocess.CalledProcessError):
+            sim.run(self.root, None)
+        self.assertEqual([c[-1] for c in self.calls if c[0] == "xcodebuild"],
+                         ["build-for-testing", "test-without-building"])
+        self.assertFalse(any("xcresulttool" in c for c in self.calls))
+        self.assertEqual(self.calls[-1], ["xcrun", "simctl", "delete", NEW])
 
     def test_selects_newest_compatible_and_uses_unique_results(self):
         self.assertEqual(sim.test_count(self.folder), 4)
