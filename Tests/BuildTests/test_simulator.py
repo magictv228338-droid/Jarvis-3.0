@@ -78,6 +78,11 @@ class SimulatorTests(unittest.TestCase):
             build = self.calls[-2]
             self.assertEqual(args[5:], ["--path", build[build.index("-resultBundlePath")+1]])
             stdout = json.dumps(self.summary)
+        elif args == ["xcrun", "simctl", "bootstatus", NEW, "-b"]:
+            self.assertTrue(kwargs["check"])
+            if self.fail_at == "boot":
+                raise subprocess.TimeoutExpired(args, 360)
+            stdout = ""
         elif args in (["xcrun", "simctl", "shutdown", NEW], ["xcrun", "simctl", "delete", NEW]):
             if self.fail_at == args[2]:
                 raise subprocess.TimeoutExpired(args, 60)
@@ -85,6 +90,16 @@ class SimulatorTests(unittest.TestCase):
         else:
             self.fail(f"Unexpected command {args!r}")
         return subprocess.CompletedProcess(args, 0, stdout=stdout)
+
+    def test_waits_for_clean_boot_and_cleans_up_on_timeout(self):
+        self.fail_at = "boot"
+        with self.assertRaises(subprocess.TimeoutExpired):
+            sim.run(self.root, None)
+        self.assertEqual(self.calls[-3:], [
+            ["xcrun", "simctl", "bootstatus", NEW, "-b"],
+            ["xcrun", "simctl", "shutdown", NEW],
+            ["xcrun", "simctl", "delete", NEW]])
+        self.assertFalse(any(c[0] == "xcodebuild" for c in self.calls))
 
     def test_selects_newest_compatible_and_uses_unique_results(self):
         self.assertEqual(sim.test_count(self.folder), 4)

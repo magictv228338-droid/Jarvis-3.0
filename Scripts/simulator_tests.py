@@ -73,6 +73,10 @@ def simulator(requested):
     if owned in existing:
         raise ValueError("simctl вернул UDID существующего устройства. Тесты отменены.")
     try:
+        # Do not let XCTest initialize Accessibility during the first boot.
+        print("Ожидаю завершения первой загрузки симулятора.", flush=True)
+        subprocess.run(["xcrun", "simctl", "bootstatus", owned, "-b"],
+                       check=True, timeout=360)
         yield owned
     finally:
         # A failed build can leave the simulator shut down already.
