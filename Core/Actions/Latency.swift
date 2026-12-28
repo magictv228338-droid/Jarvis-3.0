@@ -3,6 +3,9 @@ import Foundation
 // Durations only. No prompts, timestamps or request identifiers leave the controller.
 struct Latency {
   enum Metric: String, CaseIterable {
+    case recognition = "От начала записи до результата распознавания, включая фразу"
+    case playback = "От запроса Groq до события начала синтеза"
+    case complete = "До полного ответа Groq"
     case firstText = "От начала запроса Groq до первого текста"
     case firstUtterance = "От начала запроса Groq до передачи первой фразы синтезатору"
     case microphone = "От запуска команды до записи"
@@ -18,6 +21,10 @@ struct Latency {
     guard ms.isFinite, ms >= 0 else { return }
     values[metric, default: []].append(ms)
     if values[metric, default: []].count > 100 { values[metric]?.removeFirst() }
+  }
+  func last(_ metric: Metric) -> String {
+    guard let value = values[metric]?.last else { return "Нет данных" }
+    return String(format: "%.1f мс", value)
   }
   func summary(_ metric: Metric) -> String {
     let v = (values[metric] ?? []).sorted()

@@ -96,26 +96,43 @@ struct GroqProvider: AIProvider {
     for attempt in 0...1 {
       try Task.checkCancellation()
       var decoder = GroqStreamDecoder()
+      var shown = 0
       do {
         let connection = try await open(request)
         defer { connection.close() }
-        var shown = ""
+        var last = 0.0
+        var scanned = 0
         for try await data in connection.bytes {
           try Task.checkCancellation()
           try decoder.push(data)
-          if decoder.text != shown {
-            shown = decoder.text
-            await update(shown)
+          let n = decoder.text.utf8.count
+          guard n > shown else {
+            if decoder.done { break }
+            continue
+          }
+          let now = ProcessInfo.processInfo.systemUptime
+          // Do not wait for another token to start a complete sentence.
+          let delta = decoder.text.utf8.dropFirst(max(0, scanned - 3))
+          scanned = n
+          if shown == 0 || now - last >= 0.075 || decoder.done
+            || String(decoding: delta, as: UTF8.self).firstMatch(of: /[.!?…]\s|\n/) != nil {
+            shown = n
+            last = now
+            await update(decoder.text)
           }
           if decoder.done { break }
         }
         try Task.checkCancellation()
         let result = try decoder.result()
+        if decoder.text.utf8.count > shown { await update(decoder.text) }
         if case .report = input, case .proposal = result { throw ServiceError.malformed }
         return result
       } catch {
         if error is CancellationError || Task.isCancelled { throw CancellationError() }
         let issue = error as? ServiceError ?? .offline
+        if (issue == .offline || issue == .busy), decoder.text.utf8.count > shown {
+          await update(decoder.text)
+        }
         guard attempt == 0, !decoder.received, issue == .busy || issue == .offline else {
           throw issue
         }

@@ -121,7 +121,8 @@ struct EntriesView: View {
   @State private var query = ""
   @State private var text = ""
   @State private var task = false
-  @State private var editing: UUID?
+  @State private var editing: Entry?
+  @State private var rows: [Entry] = []
   var body: some View {
     NavigationStack {
       List {
@@ -131,23 +132,17 @@ struct EntriesView: View {
           Button("Сохранить") {
             model.ask("Сохранить «\(text)»?") { yes in
               guard yes else { return }
-              if model.update({ m in
-                if let editing, let i = m.entries.firstIndex(where: { $0.id == editing }) {
-                  m.entries[i].text = text
-                  m.entries[i].task = task
-                  if task { m.entries[i].fact = nil }
-                  if !task { m.entries[i].done = false }
-                } else {
-                  m.entries.insert(Entry(text: text, task: task), at: 0)
-                }
-              }) {
-                reset()
-              }
+              var row = editing ?? Entry(text: text)
+              row.text = text
+              row.task = task
+              if task { row.fact = nil } else { row.done = false }
+              let mutation: MemoryEdit = editing == nil ? .upsert(row) : .edit(row)
+              Task { if await model.update(mutation) { reset() } }
             }
           }.disabled(!Router.safe(text))
           if editing != nil { Button("Отменить правку") { reset() } }
         }
-        ForEach(model.memory.search(query)) { row in
+        ForEach(rows) { row in
           VStack(alignment: .leading, spacing: 8) {
             if row.fact == true {
               Label("Личная память", systemImage: "brain.head.profile").font(.caption)
@@ -158,31 +153,36 @@ struct EntriesView: View {
               Button(row.done ? "Вернуть в работу" : "Завершить") {
                 model.ask("Изменить статус «\(row.text)»?") { yes in
                   if yes {
-                    model.update { m in
-                      if let i = m.entries.firstIndex(where: { $0.id == row.id }) {
-                        m.entries[i].done.toggle()
-                      }
-                    }
+                    Task { await model.update(.toggleTask(row.id)) }
                   }
                 }
               }
             }
             Button("Изменить") {
-              editing = row.id
+              editing = row
               text = row.text
               task = row.task
             }
             Button("Удалить", role: .destructive) {
               model.ask("Удалить «\(row.text)»?", erase: true) { yes in
                 if yes {
-                  model.update { $0.entries.removeAll { $0.id == row.id } }
-                  if editing == row.id { reset() }
+                  Task { await model.update(.removeEntry(row.id)) }
+                  if editing?.id == row.id { reset() }
                 }
               }
             }
           }.buttonStyle(.borderless)
         }
       }.navigationTitle("Записи").searchable(text: $query, prompt: "Найти запись")
+      .task(id: "\(model.revision):\(query)") {
+        do {
+          if !query.isEmpty { try await Task.sleep(for: .milliseconds(160)) }
+          let result = try await model.store.entries(query)
+          try Task.checkCancellation()
+          rows = result
+        } catch { if !Task.isCancelled { model.notice = "Записи недоступны." } }
+      }
+      .onDisappear { rows = []; reset() }
     }
   }
   func reset() {
@@ -193,30 +193,52 @@ struct EntriesView: View {
 }
 
 struct HistoryView: View {
+  @State private var rows: [Turn] = []
+  @State private var more = false
+
+  private func page(_ start: Int) async {
+    do {
+      await model.flushHistory()
+      let chunk = try await model.store.history(offset: start, limit: 20)
+      try Task.checkCancellation()
+      guard start == rows.count else { return }
+      rows.append(contentsOf: chunk)
+      more = chunk.count == 20
+    } catch { if !Task.isCancelled { model.notice = "История недоступна." } }
+  }
   @Bindable var model: Assistant
   var body: some View {
     NavigationStack {
       List {
         Toggle("Сохранять диалоги", isOn: $model.history)
         Text("Здесь сохраняются текстовые реплики. Записей аудио нет.").font(.footnote)
-        ForEach(model.memory.turns) { t in
+        ForEach(rows) { t in
           VStack(alignment: .leading, spacing: 8) {
             Text(t.created.local).font(.caption)
             Text(t.question).bold()
             Text(t.reply)
             Button("Удалить диалог", role: .destructive) {
               model.ask("Удалить выбранный диалог?", erase: true) { yes in
-                if yes { model.update { $0.turns.removeAll { $0.id == t.id } } }
+                if yes { Task { await model.update(.removeTurn(t.id)) } }
               }
             }
           }
         }
+        if more {
+          ProgressView().id(rows.count).task { await page(rows.count) }
+        }
         Button("Очистить историю", role: .destructive) {
           model.ask("Удалить всю историю?", erase: true) { yes in
-            if yes { model.update { $0.turns = [] } }
+            if yes { Task { await model.update(.clearHistory) } }
           }
         }
       }.navigationTitle("История")
+      .task(id: model.revision) {
+        rows = []
+        more = false
+        await page(0)
+      }
+      .onDisappear { rows = []; more = false }
     }
   }
 }
@@ -224,7 +246,7 @@ struct HistoryView: View {
 struct Backup: FileDocument {
   static var readableContentTypes: [UTType] { [.json] }
   var bytes: Data
-  init(_ memory: Memory) throws { bytes = try memory.encode() }
+  init(_ data: Data) { bytes = data }
   init(configuration: ReadConfiguration) throws {
     guard let data = configuration.file.regularFileContents else { throw Memory.Failure.invalid }
     bytes = try Memory.decode(data).encode()
@@ -237,6 +259,7 @@ struct Backup: FileDocument {
 struct SettingsView: View {
   @Bindable var model: Assistant
   @Environment(\.scenePhase) private var phase
+  @State private var voices = [AVSpeechSynthesisVoice]()
   @State private var permissions = [String]()
   @State private var key = ""
   @State private var previewingCircle = false
@@ -247,13 +270,21 @@ struct SettingsView: View {
     NavigationStack {
       Form {
         VoiceDisplaySettings(model: model) { previewingCircle = true }
+        Section("Производительность") {
+          NavigationLink {
+            PerformanceView(model: model)
+          } label: {
+            Label("Производительность и диагностика", systemImage: "gauge.with.dots.needle.67percent")
+          }.accessibilityIdentifier("performanceSettings")
+          LabeledContent("Сейчас", value: model.performance.mode.title)
+        }
         groqSettings
         Section("Речь на устройстве") {
           Toggle("Озвучивать голосовые ответы", isOn: $model.readAloud)
           Picker("Голос", selection: $model.voice) {
             Text("Системный").tag("")
             ForEach(
-              AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("ru") },
+              voices,
               id: \.identifier
             ) { voice in
               Text(voice.name).tag(voice.identifier)
@@ -268,34 +299,34 @@ struct SettingsView: View {
             model.ask("Экспортировать записи и историю без шифрования? Выберите защищённое место.")
             { yes in
               if yes {
-                do {
-                  backup = try Backup(model.memory)
-                  exporting = true
-                } catch { model.notice = "Ошибка экспорта." }
+                Task {
+                  await model.flushHistory()
+                  do {
+                    backup = Backup(try await model.store.export())
+                    exporting = true
+                  } catch { model.notice = "Ошибка экспорта." }
+                }
               }
             }
           }
           Button("Импорт JSON") { importing = true }
+          Button("Восстановить копию 3.0") {
+            model.ask("Восстановить локальную копию до первой правки? Отличающиеся доступные данные защищены от замены.", erase: true) { yes in
+              if yes { Task { await model.restoreBackup() } }
+            }
+          }
           Button("Стереть историю и записи", role: .destructive) {
             model.ask("Удалить историю и все записи без восстановления?", erase: true) { yes in
               if yes {
-                model.update { $0 = Memory() }
-                model.question = ""
-                model.reply = ""
+                Task {
+                  if await model.update(.clear) {
+                    model.question = ""
+                    model.reply = ""
+                  }
+                }
               }
             }
           }
-        }
-        Section("Скорость за этот запуск") {
-          ForEach(Latency.Metric.allCases, id: \.self) { metric in
-            VStack(alignment: .leading, spacing: 4) {
-              Text(metric.rawValue)
-              Text(model.latency.summary(metric)).font(.footnote).foregroundStyle(.secondary)
-            }
-          }
-          Text(
-            "До 100 замеров каждого типа без текста и звука. Разрешения могут замедлить первый запуск. Это не время до слышимого звука."
-          ).font(.footnote)
         }
         Section("Диагностика") {
           Text("iOS " + UIDevice.current.systemVersion)
@@ -306,11 +337,14 @@ struct SettingsView: View {
           ForEach(model.audit.indices, id: \.self) { i in Text(model.audit[i]) }
         }
       }.navigationTitle("Настройки")
-        .onAppear { refreshPermissions() }
+        .onAppear {
+          refreshPermissions()
+          voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("ru") }
+        }
         .onChange(of: phase) { _, state in
           if state == .active { refreshPermissions() } else { key = "" }
         }
-        .onDisappear { key = "" }
+        .onDisappear { key = ""; voices = [] }
         .fileExporter(
           isPresented: $exporting, document: backup, contentType: .json,
           defaultFilename: "Jarvis-memory"
@@ -319,24 +353,22 @@ struct SettingsView: View {
           if case .failure = result { model.notice = "Файл не сохранён." }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
-          do {
-            let url = try result.get()
-            let scope = url.startAccessingSecurityScopedResource()
-            defer { if scope { url.stopAccessingSecurityScopedResource() } }
-            let handle = try FileHandle(forReadingFrom: url)
-            defer { try? handle.close() }
-            let copy = try Memory.decode(handle.read(upToCount: Memory.maxBytes + 1) ?? Data())
-            model.ask(
-              "Заменить память? Записей в файле — \(copy.entries.count), диалогов — \(copy.turns.count).",
-              erase: true
-            ) { yes in
-              if yes { model.update { $0 = copy } }
-            }
-          } catch { model.notice = "Не удалось прочитать файл Jarvis." }
+          Task {
+            do {
+              let url = try result.get()
+              let copy = try await readBackup(url)
+              model.ask(
+                "Заменить память? Записей в файле — \(copy.entries.count), диалогов — \(copy.turns.count).",
+                erase: true
+              ) { yes in
+                if yes { Task { await model.update(.replace(copy)) } }
+              }
+            } catch { model.notice = "Не удалось прочитать файл Jarvis." }
+          }
         }
     }
     // Present from the persistent settings screen, outside the lazy Form rows.
-    .sheet(isPresented: $previewingCircle) { CirclePreview() }
+    .sheet(isPresented: $previewingCircle) { CirclePreview(model: model) }
   }
 
   private var groqSettings: some View {
@@ -438,4 +470,13 @@ struct SettingsView: View {
           ? "разрешены" : alarm == .notDetermined ? "нет решения" : "нет доступа"),
     ]
   }
+}
+
+
+private func readBackup(_ url: URL) async throws -> Memory {
+  let scope = url.startAccessingSecurityScopedResource()
+  defer { if scope { url.stopAccessingSecurityScopedResource() } }
+  let handle = try FileHandle(forReadingFrom: url)
+  defer { try? handle.close() }
+  return try Memory.decode(handle.read(upToCount: Memory.maxBytes + 1) ?? Data())
 }

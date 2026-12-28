@@ -6,6 +6,7 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
 enum AudioAccess {
   static func microphone() async throws {
     try Task.checkCancellation()
+    if AVAudioApplication.shared.recordPermission == .granted { return }
     guard await AVAudioApplication.requestRecordPermission() else { throw VoiceIssue.permission }
     try Task.checkCancellation()
   }
@@ -30,23 +31,38 @@ enum AudioAccess {
   // Build the tap outside MainActor. AVAudioEngine invokes it on an audio thread.
   // The buffer stays there. Only the computed level crosses to the UI.
   static func inputTap(
-    _ request: SFSpeechAudioBufferRecognitionRequest,
+    _ request: SFSpeechAudioBufferRecognitionRequest, meter: SpeechLevelGate?,
     onLevel: @escaping @MainActor @Sendable (Double) -> Void
   ) -> AVAudioNodeTapBlock {
     { buffer, _ in
       request.append(buffer)
+      guard let meter, meter.reserve(at: DispatchTime.now().uptimeNanoseconds) else { return }
       let level = amplitude(buffer)
-      Task { @MainActor in onLevel(level) }
+      DispatchQueue.main.async {
+        if meter.finish() { onLevel(level) }
+      }
     }
-  }
-  static func release() {
-    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
   }
 }
 
 @MainActor final class ShortSpeech: NSObject, AVSpeechSynthesizerDelegate {
-  private lazy var synth = AVSpeechSynthesizer()
-  private var active = false
+  private var synth: AVSpeechSynthesizer?
+  private(set) var sessionActive: Bool? = false
+  private var active: Bool { sessionActive == true }
+  var microphoneActive: Bool { engine?.isRunning == true }
+  var playbackStarted: (() -> Void)?
+  var meterFPS = 0 {
+    didSet { meter?.setRate(meterFPS) }
+  }
+  private var meter: SpeechLevelGate?
+  // Cache only a stopped, untapped measurement engine within a dialogue. Never
+  // use a voice-processing input for the next command.
+  private var idleInput: (engine: AVAudioEngine, route: VoiceOutput, rate: Double)?
+  private var inputRoute = VoiceOutput.unknown
+  private var inputRate: Double = 0
+  private var reusable = false
+  private var endUpdates: (() -> Void)?
+  private var silenceDeadline: ContinuousClock.Instant?
   private var engine: AVAudioEngine?
   private var task: SFSpeechRecognitionTask?
   private var silence: Task<Void, Never>?
@@ -71,6 +87,45 @@ enum AudioAccess {
     NotificationCenter.default.addObserver(
       self, selector: #selector(leavingForeground(_:)),
       name: UIApplication.willResignActiveNotification, object: nil)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(mediaReset(_:)),
+      name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+  }
+
+  deinit {
+    // Backup cleanup for a controller discarded before an explicit stop.
+    timeout?.cancel()
+    silence?.cancel()
+    endUpdates?()
+    engine?.stop()
+    engine?.inputNode.removeTap(onBus: 0)
+    task?.cancel()
+    if utterance != nil { synth?.stopSpeaking(at: .immediate) }
+    if sessionActive == true {
+      try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+  }
+
+  @objc private func mediaReset(_ notification: Notification) {
+    // iOS invalidates existing audio objects. Never restart capture automatically.
+    let wasRunning = active || starting || task != nil || utterance != nil || dialogue
+    sessionActive = false
+    synth?.delegate = nil
+    synth = nil
+    engine = nil
+    stop()
+    purgeIdleResources()
+    if wasRunning { onInactive?() }
+  }
+
+  func purgeIdleResources() {
+    idleInput = nil
+    reusable = false
+    if task == nil { recognizer = nil }
+    if utterance == nil {
+      synth?.delegate = nil
+      synth = nil
+    }
   }
 
   @objc private func leavingForeground(_ notification: Notification) {
@@ -82,8 +137,12 @@ enum AudioAccess {
   }
 
   func prepareDialogue(_ enabled: Bool) {
-    if !enabled { stopWatching() }
     dialogue = enabled
+    if !enabled {
+      stopWatching()
+      idleInput = nil
+      if task == nil { recognizer = nil }
+    }
   }
 
   // Notify before touching input or playback. The controller may synchronously
@@ -98,7 +157,7 @@ enum AudioAccess {
   }
 
   private func russianRecognizer() throws -> SFSpeechRecognizer {
-    guard let r = SFSpeechRecognizer(locale: Locale(identifier: "ru-RU")), r.isAvailable,
+    guard let r = recognizer ?? SFSpeechRecognizer(locale: Locale(identifier: "ru-RU")), r.isAvailable,
       r.supportsOnDeviceRecognition
     else { throw VoiceIssue.unavailable }
     return r
@@ -119,42 +178,64 @@ enum AudioAccess {
     request.requiresOnDeviceRecognition = true
     request.shouldReportPartialResults = true
     if watchingForCue { request.taskHint = .confirmation }
-    let e = AVAudioEngine()
+    let route = VoiceRoute.current()
+    let rate = AVAudioSession.sharedInstance().sampleRate
+    let e: AVAudioEngine
+    if !watchingForCue, let cached = idleInput, cached.route == route, cached.rate == rate {
+      e = cached.engine
+    } else {
+      e = AVAudioEngine()
+    }
+    if !watchingForCue { idleInput = nil }
     let input = e.inputNode
     if watchingForCue {
       // Fail closed on a route that cannot run the iOS echo canceller.
       try input.setVoiceProcessingEnabled(true)
       guard input.isVoiceProcessingEnabled else { throw VoiceIssue.audio }
+      try checkActivatedRoute(token)
     }
     let format = input.outputFormat(forBus: 0)
     guard format.sampleRate > 0, format.channelCount > 0 else { throw VoiceIssue.audio }
     let id = token
-    let tap = AudioAccess.inputTap(request) { [weak self] level in
+    let meter = watchingForCue ? nil : SpeechLevelGate()
+    meter?.setRate(meterFPS)
+    self.meter = meter
+    let tap = AudioAccess.inputTap(request, meter: meter) { [weak self] level in
       if let self, self.token == id, self.engine != nil { onLevel(level) }
     }
     input.installTap(onBus: 0, bufferSize: 1024, format: format, block: tap)
     engine = e
     recognizer = r
-    let receive: @MainActor @Sendable (String?, Bool, Bool) -> Void = {
-      [weak self] text, final, failed in
-      guard let self, self.token == id else { return }
-      guard UIApplication.shared.applicationState == .active else {
-        self.stop()
-        self.onInactive?()
-        return
+    // Partial results replace one another. Keep a single consumer and close the
+    // stream immediately after the terminal result so a late callback cannot replace it.
+    typealias Update = (text: String?, final: Bool, failed: Bool)
+    let (stream, continuation) = AsyncStream<Update>.makeStream(
+      bufferingPolicy: .bufferingNewest(watchingForCue ? 8 : 1))
+    endUpdates = { continuation.finish() }
+    Task { @MainActor [weak self] in
+      for await update in stream {
+        guard !Task.isCancelled, let self, self.token == id else { return }
+        guard UIApplication.shared.applicationState == .active else {
+          self.stop()
+          self.onInactive?()
+          return
+        }
+        result(update.text, update.final, update.failed, request)
       }
-      result(text, final, failed, request)
     }
     task = r.recognitionTask(with: request) { @Sendable response, error in
-      let text = response?.bestTranscription.formattedString
       let final = response?.isFinal == true
       let failed = error != nil
-      Task { @MainActor in receive(text, final, failed) }
+      continuation.yield((response?.bestTranscription.formattedString, final, failed))
+      if final || failed { continuation.finish() }
     }
     e.prepare()
     do {
       try Task.checkCancellation()
       try e.start()
+      inputRoute = route
+      inputRate = rate
+      reusable = dialogue && !watchingForCue && route != .unknown && rate > 0
     } catch {
       resetRecognition()
       throw error
@@ -172,8 +253,11 @@ enum AudioAccess {
     defer { if token == id { starting = false } }
     try await AudioAccess.microphone()
     guard token == id else { throw CancellationError() }
-    let access = await withCheckedContinuation { c in
-      SFSpeechRecognizer.requestAuthorization { @Sendable status in c.resume(returning: status) }
+    var access = SFSpeechRecognizer.authorizationStatus()
+    if access == .notDetermined {
+      access = await withCheckedContinuation { c in
+        SFSpeechRecognizer.requestAuthorization { @Sendable status in c.resume(returning: status) }
+      }
     }
     try Task.checkCancellation()
     guard access == .authorized else { throw VoiceIssue.permission }
@@ -186,33 +270,41 @@ enum AudioAccess {
     // .record disables A2DP. Keep both Bluetooth profiles eligible while listening.
     try session.setCategory(.playAndRecord, mode: .measurement, options: Self.headsetOptions)
     try session.setActive(true)
-    active = true
+    sessionActive = true
     do {
       try checkActivatedRoute(id)
       try beginInput(using: r, watchingForCue: false, onLevel: onLevel) {
         [weak self] text, final, failed, request in
         guard let self else { return }
+        guard !failed, !final || text != nil else {
+          self.stop()
+          onError()
+          return
+        }
         if let text {
           if final {
             self.stop()
           } else if !text.isEmpty && self.engine != nil {
-            self.silence?.cancel()
-            self.silence = Task { @MainActor [weak self] in
-              try? await Task.sleep(for: .milliseconds(1150))
-              guard !Task.isCancelled, let self, self.token == id, self.engine != nil else {
-                return
+            // Extend a single deadline. No task allocation per partial transcript.
+            self.silenceDeadline = .now.advanced(by: .milliseconds(1150))
+            if self.silence == nil {
+              self.silence = Task { @MainActor [weak self] in
+                while let deadline = self?.silenceDeadline {
+                  do { try await Task.sleep(until: deadline, clock: .continuous) }
+                  catch { return }
+                  guard !Task.isCancelled, let self, self.token == id, self.engine != nil
+                  else { return }
+                  guard self.silenceDeadline == deadline else { continue }
+                  self.closeInput()
+                  request.endAudio()
+                  self.releaseIfNeeded()
+                  onFinishing()
+                  return
+                }
               }
-              self.closeInput()
-              request.endAudio()
-              self.releaseIfNeeded()
-              onFinishing()
             }
           }
           onText(text, final)
-        }
-        if (!final && failed) || (final && text == nil) {
-          self.stop()
-          onError()
         }
       }
     } catch {
@@ -242,16 +334,17 @@ enum AudioAccess {
     let before = VoiceRoute.current()
     if before.headphoneRoute { privateRouteRequired = true }
     do {
-      let handsFree = session.currentRoute.outputs.contains { $0.portType == .bluetoothHFP }
-      if (dialogue || handsFree) && AVAudioApplication.shared.recordPermission == .granted {
-        // Do not install a persistent speaker override. Voice chat restricts
-        // available routes, so let iOS negotiate the accessory first.
-        try session.setCategory(.playAndRecord, mode: .default, options: Self.headsetOptions)
-      } else {
-        try session.setCategory(.playback, mode: .spokenAudio)
+      // Consecutive sentences already queued by the controller share one activation.
+      if !active {
+        let handsFree = session.currentRoute.outputs.contains { $0.portType == .bluetoothHFP }
+        if (dialogue || handsFree) && AVAudioApplication.shared.recordPermission == .granted {
+          try session.setCategory(.playAndRecord, mode: .default, options: Self.headsetOptions)
+        } else {
+          try session.setCategory(.playback, mode: .spokenAudio)
+        }
+        try session.setActive(true)
+        sessionActive = true
       }
-      try session.setActive(true)
-      active = true
       try checkActivatedRoute(id)
       guard !session.currentRoute.outputs.isEmpty else { throw VoiceIssue.audio }
     } catch {
@@ -262,9 +355,12 @@ enum AudioAccess {
     u.voice = chosen
     utterance = u
     onDone = completion
-    synth.delegate = self
-    synth.usesApplicationAudioSession = true
-    synth.speak(u)
+    if synth == nil {
+      synth = AVSpeechSynthesizer()
+      synth?.delegate = self
+      synth?.usesApplicationAudioSession = true
+    }
+    synth?.speak(u)
     return true
   }
 
@@ -316,6 +412,15 @@ enum AudioAccess {
   }
 
   nonisolated func speechSynthesizer(
+    _ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance
+  ) {
+    Task { @MainActor [weak self] in
+      guard let self, self.utterance === utterance else { return }
+      self.playbackStarted?()
+    }
+  }
+
+  nonisolated func speechSynthesizer(
     _ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance
   ) {
     finishPlayback(utterance)
@@ -324,7 +429,13 @@ enum AudioAccess {
   nonisolated func speechSynthesizer(
     _ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance
   ) {
-    finishPlayback(utterance)
+    // A system cancellation must never advance to the next sentence.
+    Task { @MainActor [weak self] in
+      guard let self, self.utterance === utterance else { return }
+      self.utterance = nil
+      self.stop()
+      self.onInactive?()
+    }
   }
 
   private nonisolated func finishPlayback(_ completed: AVSpeechUtterance) {
@@ -334,20 +445,33 @@ enum AudioAccess {
       self.utterance = nil
       self.onDone = nil
       self.stopWatching()
-      self.releaseIfNeeded()
       done?()
+      if self.utterance == nil { self.releaseIfNeeded() }
     }
   }
 
   private func releaseIfNeeded() {
-    guard active else { return }
-    active = false
-    AudioAccess.release()
+    guard sessionActive != false else { return }
+    do {
+      try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      sessionActive = false
+    } catch {
+      // The public API gives no reliable state after an error. Retry on explicit stop.
+      sessionActive = nil
+    }
   }
   private func closeInput() {
-    engine?.stop()
-    engine?.inputNode.removeTap(onBus: 0)
+    meter?.setRate(0)
+    meter = nil
+    guard let e = engine else { return }
+    e.stop()
+    e.inputNode.removeTap(onBus: 0)
     engine = nil
+    if reusable && dialogue {
+      e.reset()
+      idleInput = (e, inputRoute, inputRate)
+    }
+    reusable = false
   }
   private func resetRecognition() {
     token = UUID()
@@ -356,15 +480,20 @@ enum AudioAccess {
     timeout = nil
     silence?.cancel()
     silence = nil
+    silenceDeadline = nil
+    // A final result may synchronously start playback. Finish the stream without
+    // cancelling the consumer task currently delivering that result.
+    endUpdates?()
+    endUpdates = nil
     closeInput()
     task?.cancel()
     task = nil
-    recognizer = nil
+    if !dialogue { recognizer = nil }
   }
   func stop() {
     if watching { stopWatching() } else { resetRecognition() }
     onDone = nil
-    if utterance != nil { synth.stopSpeaking(at: .immediate) }
+    if utterance != nil { synth?.stopSpeaking(at: .immediate) }
     utterance = nil
     releaseIfNeeded()
   }

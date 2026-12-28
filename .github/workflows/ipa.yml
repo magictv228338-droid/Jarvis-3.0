@@ -1,5 +1,8 @@
 name: Jarvis iPhone IPA
 on:
+  push:
+    branches: [jarvis-4.0]
+    paths-ignore: ["**/*.md"]
   workflow_dispatch:
     inputs:
       ui_only:
@@ -22,7 +25,7 @@ concurrency:
 
 jobs:
   ios:
-    if: github.event.repository.visibility == 'public' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    if: github.event.repository.visibility == 'public' && github.ref_type == 'branch' && github.ref_name == 'jarvis-4.0'
     runs-on: ${{ inputs.mac == 'macos-15' && 'macos-15' || inputs.mac == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 45
     steps:
@@ -43,16 +46,16 @@ jobs:
         run: |
           set -euo pipefail
           bash Scripts/mac-ci.sh
-          shasum -a 256 -c out/Jarvis3-unsigned.ipa.sha256
+          shasum -a 256 -c out/Jarvis4-unsigned.ipa.sha256
           {
-            echo "### Jarvis 3.0 · unsigned iPhone build"
+            echo "### Jarvis 4.0 · unsigned iPhone build"
             echo "Commit: $GITHUB_SHA"
             echo
             xcodebuild -version
             echo
             echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
             echo
-            echo "SHA-256: $(cut -d ' ' -f1 out/Jarvis3-unsigned.ipa.sha256)"
+            echo "SHA-256: $(cut -d ' ' -f1 out/Jarvis4-unsigned.ipa.sha256)"
             echo
             echo "Requires signing before installation. No device test."
           } >> "$GITHUB_STEP_SUMMARY"
@@ -60,9 +63,9 @@ jobs:
         if: ${{ !inputs.ui_only }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: out/Jarvis3-unsigned.ipa
+          path: out/Jarvis4-unsigned.ipa
           if-no-files-found: error
-          name: Jarvis3-unsigned
+          name: Jarvis4-unsigned
           compression-level: 0
           retention-days: 1
       - name: Run required iPhone 16 interface tests

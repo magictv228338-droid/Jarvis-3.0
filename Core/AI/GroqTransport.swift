@@ -13,28 +13,72 @@ struct GroqConnection: Sendable {
     self.close = close
   }
 
-  static func connect(_ request: URLRequest, configuration: URLSessionConfiguration = .ephemeral)
+  static func connect(_ request: URLRequest, configuration: URLSessionConfiguration? = nil)
     -> Self
   {
+    if let configuration {
+      return SessionPool(configuration).open(request, disposable: true)
+    }
+    return SessionPool.shared.open(request, disposable: false)
+  }
+}
+
+// Reuse TLS and HTTP/2. Session delegates outlive individual requests, so detach
+// each continuation on completion, cancellation or stream overflow.
+private final class SessionPool: Sendable {
+  static let shared = SessionPool(.ephemeral)
+  let session: URLSession
+  let listener = EventListener()
+  init(_ configuration: URLSessionConfiguration) {
     configuration.urlCache = nil
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
     configuration.urlCredentialStorage = nil
     configuration.timeoutIntervalForResource = 35
-    let pair = Bytes.makeStream(bufferingPolicy: .bufferingOldest(512))
-    let listener = EventListener(pair.continuation)
-    let session = URLSession(configuration: configuration, delegate: listener, delegateQueue: nil)
+    configuration.httpMaximumConnectionsPerHost = 2
+    session = URLSession(configuration: configuration, delegate: listener, delegateQueue: nil)
+  }
+  func open(_ request: URLRequest, disposable: Bool) -> GroqConnection {
+    let pair = GroqConnection.Bytes.makeStream(bufferingPolicy: .bufferingOldest(512))
     let task = session.dataTask(with: request)
-    pair.continuation.onTermination = { [weak session] _ in session?.invalidateAndCancel() }
+    let id = task.taskIdentifier
+    listener.add(id, pair.continuation)
+    let close: @Sendable () -> Void = { [weak task, listener, session] in
+      listener.remove(id)?.finish()
+      task?.cancel()
+      if disposable { session.invalidateAndCancel() }
+    }
+    pair.continuation.onTermination = { _ in close() }
     task.resume()
-    return Self(pair.stream) { session.invalidateAndCancel() }
+    return GroqConnection(pair.stream, close: close)
   }
 }
 
-private final class EventListener: NSObject, URLSessionDataDelegate {
-  private let sink: GroqConnection.Bytes.Continuation
-  init(_ sink: GroqConnection.Bytes.Continuation) { self.sink = sink }
+private final class EventListener: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+  typealias Sink = GroqConnection.Bytes.Continuation
+  private let lock = NSLock()
+  private var sinks: [Int: Sink] = [:]
+  private var totals: [Int: Int] = [:]
+  func add(_ id: Int, _ sink: Sink) {
+    lock.lock()
+    defer { lock.unlock() }
+    sinks[id] = sink
+    totals[id] = 0
+  }
+  func remove(_ id: Int) -> Sink? {
+    lock.lock()
+    defer { lock.unlock() }
+    totals[id] = nil
+    return sinks.removeValue(forKey: id)
+  }
+  private func accepting(_ id: Int, _ bytes: Int) -> Sink? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard let total = totals[id], bytes <= 1_500_000 - total else { return nil }
+    totals[id] = total + bytes
+    return sinks[id]
+  }
 
   func urlSession(
     _ session: URLSession, task: URLSessionTask,
@@ -50,18 +94,24 @@ private final class EventListener: NSObject, URLSessionDataDelegate {
     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
     guard code == 200, response.mimeType?.lowercased() == "text/event-stream" else {
       completionHandler(.cancel)
-      sink.finish(throwing: ServiceError(code))
+      remove(dataTask.taskIdentifier)?.finish(throwing: ServiceError(code))
       return
     }
     completionHandler(.allow)
   }
   func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    guard let sink = accepting(dataTask.taskIdentifier, data.count) else {
+      remove(dataTask.taskIdentifier)?.finish(throwing: ServiceError.malformed)
+      dataTask.cancel()
+      return
+    }
     if case .dropped = sink.yield(data) {
       sink.finish(throwing: ServiceError.malformed)
       dataTask.cancel()
     }
   }
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    guard let sink = remove(task.taskIdentifier) else { return }
     if let error { sink.finish(throwing: error) } else { sink.finish() }
   }
 }

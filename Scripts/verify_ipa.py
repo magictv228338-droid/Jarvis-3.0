@@ -176,7 +176,7 @@ def verify(source, bundle_id=BUNDLE_ID):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("ipa", type=Path, help="Путь к Jarvis3-unsigned.ipa")
+    parser.add_argument("ipa", type=Path, help="Путь к Jarvis4-unsigned.ipa")
     parser.add_argument("--bundle-id", default=BUNDLE_ID, help="Ожидаемый ID приложения")
     options = parser.parse_args(argv)
     try:

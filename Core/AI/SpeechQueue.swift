@@ -4,6 +4,8 @@ import Foundation
 struct SpeechQueue {
   private var received = ""
   private var remainder = ""
+  static let limit = 8
+  var pendingCount: Int { pending.count }
   private var pending: [String] = []
   mutating func discard(through text: String? = nil) {
     if let text { received = text }
@@ -25,7 +27,10 @@ struct SpeechQueue {
   }
   private mutating func push(_ s: String) {
     let line = s.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !line.isEmpty { pending.append(line) }
+    guard !line.isEmpty else { return }
+    // Preserve all speech within the decoder's 24 KB text ceiling.
+    if pending.count < Self.limit { pending.append(line) }
+    else { pending[Self.limit - 1] += " " + line }
   }
   mutating func take() -> String? {
     guard !pending.isEmpty else { return nil }

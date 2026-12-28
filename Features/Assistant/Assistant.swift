@@ -35,9 +35,67 @@ enum Phase: String {
   var reply = "Чем помочь?"
   var question = ""
   var draft = ""
-  var memory = Memory()
+  let store: MemoryStore
+  private(set) var revision = 0
+  private var lastSave: Task<Void, Never>?
+  private var pendingSaves = 0
+  var performanceMode = PerformanceMode.saved(in: .standard) {
+    didSet {
+      UserDefaults.standard.set(performanceMode.rawValue, forKey: PerformanceMode.storageKey)
+      adapt()
+    }
+  }
+  var ecoInterruption = !UserDefaults.standard.bool(forKey: "eco.disableInterrupt") {
+    didSet {
+      UserDefaults.standard.set(!ecoInterruption, forKey: "eco.disableInterrupt")
+      adapt()
+    }
+  }
+  var conditions = DeviceConditions() {
+    didSet { if conditions != oldValue { adapt() } }
+  }
+  var performance: PerformancePolicy {
+    PerformancePolicy(performanceMode, conditions, ecoInterruption: ecoInterruption)
+  }
+  private var orbVisible = false
+  func setOrbVisible(_ visible: Bool) {
+    orbVisible = visible
+    updateMeter()
+  }
+  private func updateMeter() {
+    short.meterFPS = orbVisible && circleVisible ? performance.fps : 0
+    if short.meterFPS == 0 { level = 0 }
+  }
+  private func adapt() {
+    updateMeter()
+    if !performance.interruption {
+      watchingTask?.cancel()
+      short.stopWatching()
+    } else if speaking && !watching { watchIfNeeded() }
+    if performance.critical { purgeCaches() }
+  }
+  func purgeCaches() {
+    OrbGeometry.clearCache()
+    short.purgeIdleResources()
+    Task { [store] in await store.trim() }
+  }
+  var sessionActive: Bool? { short.sessionActive }
+  var inputActive: Bool { short.microphoneActive }
+  private(set) var activeRequests = 0
+  private var playbackSince: TimeInterval?
+  private var recordingSince: TimeInterval?
   var microphone = false
-  var level = 0.0
+  var orbQuiet = true
+  // Meter samples are consumed by TimelineView. Observe only silence transitions.
+  private final class Meter { var value = 0.0 }
+  private let sample = Meter()
+  var level: Double {
+    get { sample.value }
+    set {
+      sample.value = newValue
+      if (newValue < 0.03) != orbQuiet { orbQuiet = newValue < 0.03 }
+    }
+  }
   var displayMode = VoiceDisplayMode.saved(in: .standard) {
     didSet { UserDefaults.standard.set(displayMode.rawValue, forKey: VoiceDisplayMode.storageKey) }
   }
@@ -55,6 +113,7 @@ enum Phase: String {
     updateRoute(currentOutput(), disconnected: disconnected)
   }
   func updateRoute(_ next: VoiceOutput, disconnected: Bool = false) {
+    defer { updateMeter() }
     let wasActive = voiceActive || preparingSpeech
     let lostOutput = routing.change(to: next, disconnected: disconnected)
     if wasActive && lostOutput {
@@ -105,8 +164,7 @@ enum Phase: String {
   private var isCapturing = false
   private var receiving = false
   private var resuming: Task<Void, Never>?
-  private let file: URL
-  private var readable = true
+
 
   init(
     provider: any AIProvider = GroqProvider(),
@@ -115,39 +173,55 @@ enum Phase: String {
       .appendingPathComponent("memory-1.json")
   ) {
     self.provider = provider
-    self.file = file
+    store = MemoryStore(file: file)
     self.currentOutput = output
     short.outputChanged = { [weak self] value in self?.updateRoute(value) }
     refreshRoute()
     short.onInactive = { [weak self] in self?.stop() }
-    do {
-      try FileManager.default.createDirectory(
-        at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-      if FileManager.default.fileExists(atPath: file.path) {
-        memory = try Memory.decode(Data(contentsOf: file))
-      }
-    } catch {
-      readable = false
-      notice = "Память недоступна. Запись заблокирована до повторного запуска."
+    short.playbackStarted = { [weak self] in
+      guard let self, let start = self.playbackSince else { return }
+      self.latency.record(.playback, from: start)
+      self.playbackSince = nil
     }
   }
 
-  @discardableResult func update(_ change: (inout Memory) -> Void) -> Bool {
-    guard readable else {
-      notice = "Память защищена от перезаписи."
-      return false
+  func flushHistory() async { await lastSave?.value }
+
+  private func enqueueHistory(_ row: Turn) {
+    let previous = lastSave
+    pendingSaves += 1
+    lastSave = Task { [weak self, store] in
+      await previous?.value
+      do {
+        try await store.apply(.record(row))
+        self?.revision += 1
+      } catch { self?.notice = "Не удалось записать историю." }
+      self?.pendingSaves -= 1
+      if self?.pendingSaves == 0 { self?.lastSave = nil }
     }
-    var copy = memory
-    change(&copy)
+  }
+
+  @discardableResult func update(_ change: MemoryEdit) async -> Bool {
+    await flushHistory()
     do {
-      try copy.write(to: file)
-      memory = copy
+      try await store.apply(change)
+      revision += 1
       return true
     } catch {
-      notice = "Запись не удалась. Проверьте объём памяти и размер данных."
+      if !Task.isCancelled { notice = "Запись не удалась. Проверьте доступ и объём памяти." }
       return false
     }
   }
+
+  func restoreBackup() async {
+    await flushHistory()
+    do {
+      try await store.restoreBackup()
+      revision += 1
+      notice = "Копия 3.0 восстановлена."
+    } catch { notice = "Копия недоступна или текущие записи отличаются. Замена отменена." }
+  }
+
   func ask(_ text: String, erase: Bool = false, run: @escaping (Bool) -> Void) {
     guard prompt == nil else { return }
     prompt = Prompt(text: text, destructive: erase, run: run)
@@ -166,6 +240,8 @@ enum Phase: String {
     microphone = false
     level = 0
     phase = .stopped
+    playbackSince = nil
+    recordingSince = nil
     short.stop()
     watchingTask?.cancel()
     resuming?.cancel()
@@ -193,9 +269,16 @@ enum Phase: String {
       pending.run(false)
     }
     resetTurn()
+    setOrbVisible(false)
+    short.prepareDialogue(false)
   }
   func submit(byVoice: Bool = false) {
     guard !busy, prompt == nil, !draft.isEmpty else { return }
+    guard pendingSaves < 8 || !history || dialogue else {
+      stop()
+      notice = "Дождитесь сохранения истории и повторите отправку."
+      return
+    }
     let arrival = ProcessInfo.processInfo.systemUptime
     if dialogue && byVoice { resetTurn() } else { stop() }
     spoken = byVoice
@@ -295,15 +378,21 @@ enum Phase: String {
     busy = true
     receiving = true
     requests += 1
-    waitingForTextSince = ProcessInfo.processInfo.systemUptime
-    waitingForSpeechSince = spoken && !silent && readAloud ? waitingForTextSince : nil
+    let start = ProcessInfo.processInfo.systemUptime
+    waitingForTextSince = start
+    waitingForSpeechSince = spoken && !silent && (dialogue || readAloud) ? waitingForTextSince : nil
+    playbackSince = waitingForSpeechSince
     apiState = "Получаю ответ Groq…"
     let id = generation
     let prior = reply
     let prefix = prior.isEmpty ? "Groq • " : prior + "\n\nGroq • "
-    work = Task {
+    let concise = performance.mode == .eco || brief
+    work = Task { [weak self, provider] in
+      guard let self, generation == id, !Task.isCancelled else { return }
+      activeRequests += 1
+      defer { activeRequests -= 1 }
       do {
-        let answer = try await provider.answer(input, key: key, short: brief) { [weak self] text in
+        let answer = try await provider.answer(input, key: key, short: concise) { [weak self] text in
           guard let self, self.generation == id, self.receiving else { return }
           if let start = self.waitingForTextSince,
             !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -315,6 +404,7 @@ enum Phase: String {
           self.queueSpeech(text, final: false)
         }
         guard generation == id else { return }
+        latency.record(.complete, from: start)
         apiState = "Ответ Groq получен"
         receiving = false
         busy = false
@@ -331,6 +421,7 @@ enum Phase: String {
         case .proposal(let call):
           waitingForTextSince = nil
           waitingForSpeechSince = nil
+          playbackSince = nil
           guard case .question(let prompt, _) = input else { throw ServiceError.malformed }
           propose(call.command, source: (prompt, call))
         }
@@ -376,11 +467,15 @@ enum Phase: String {
       case .news: result = await Headlines.read()
       case .remember(let fact):
         result =
-          update { $0.entries.insert(Entry(text: fact, fact: true), at: 0) }
+          await update(.upsert(Entry(text: fact, fact: true)))
           ? Outcome(.success, "Запомнил на этом устройстве.")
           : Outcome(.error, "Не удалось сохранить факт.")
       case .recall:
-        let facts = memory.facts
+        guard let entries = try? await store.entries() else {
+          result = Outcome(.error, "Память недоступна.")
+          break
+        }
+        let facts = entries.filter { $0.fact == true }
         let more = facts.count > 8 ? "\nОстальные факты доступны в записях." : ""
         result = Outcome(
           .success,
@@ -388,15 +483,18 @@ enum Phase: String {
             ? "Личная память пуста." : facts.prefix(8).map(\.text).joined(separator: "\n") + more)
       case .forget:
         result =
-          update { $0.entries.removeAll { $0.fact == true } }
+          await update(.forgetFacts)
           ? Outcome(.success, "Личная память очищена. Заметки и задачи сохранены.")
           : Outcome(.error, "Не удалось очистить память.")
       case .note(let text), .todo(let text):
         result =
-          update({ $0.entries.insert(Entry(text: text, task: c == .todo(text)), at: 0) })
+          await update(.upsert(Entry(text: text, task: c == .todo(text))))
           ? Outcome(.success, "Сохранено в записях.") : Outcome(.error, "Не удалось сохранить.")
       case .search(let q):
-        let found = memory.search(q)
+        guard let found = try? await store.entries(q) else {
+          result = Outcome(.error, "Записи недоступны.")
+          break
+        }
         result = Outcome(
           .success,
           found.isEmpty ? "Совпадений нет." : found.prefix(8).map(\.text).joined(separator: "\n"))
@@ -435,7 +533,9 @@ enum Phase: String {
       hideVoiceText = false
     }
     if history && save && !dialogue && Router.safe(question, limit: 1500) {
-      update { $0.record(question, message) }
+      if !Router.looksSensitive(message) {
+        enqueueHistory(Turn(question: question, reply: String(message.prefix(4000))))
+      }
     }
     if phase == .waiting {
       queueSpeech(spokenText ?? message, final: true)
@@ -497,7 +597,7 @@ enum Phase: String {
     }
   }
   private func watchIfNeeded() {
-    guard dialogue, speaking, !muted, !silent, !watching else { return }
+    guard performance.interruption, dialogue, speaking, !muted, !silent, !watching else { return }
     let id = generation
     short.watchingChanged = { [weak self] value in
       guard let self, self.generation == id else { return }
@@ -527,13 +627,8 @@ enum Phase: String {
     didSet { UserDefaults.standard.set(!readAloud, forKey: "noSpeech") }
   }
   private var spoken = false
-  private var levelTime = Date.distantPast
   private func meter(_ v: Double) {
-    let now = Date()
-    if now.timeIntervalSince(levelTime) >= 0.06 {
-      levelTime = now
-      level = v
-    }
+    if orbVisible && circleVisible { level = v }
   }
   func listen() {
     guard !dialogue else { return }
@@ -559,6 +654,8 @@ enum Phase: String {
     work = Task {
       do {
         guard generation == id, !Task.isCancelled else { return }
+        short.prepareDialogue(dialogue)
+        updateMeter()
         try await short.start(
           onLevel: { [weak self] value in
             if self?.generation == id { self?.meter(value) }
@@ -567,6 +664,7 @@ enum Phase: String {
             guard let self, self.generation == id else { return }
             self.question = Router.looksSensitive(text) ? "" : text
             if final {
+              if let start = self.recordingSince { self.latency.record(.recognition, from: start) }
               self.busy = false
               self.microphone = false
               if text.isEmpty {
@@ -588,6 +686,7 @@ enum Phase: String {
           })
         guard generation == id else { return }
         awaitingAccess = false
+        recordingSince = ProcessInfo.processInfo.systemUptime
         microphone = true
         latency.record(.microphone, from: started)
         phase = .listening
@@ -655,6 +754,7 @@ enum Phase: String {
     if silent {
       watchingTask?.cancel()
       waitingForSpeechSince = nil
+      playbackSince = nil
       voiceQueue.discard()
       if speaking {
         short.stop()
@@ -714,9 +814,7 @@ extension Assistant {
       switch action {
       case .note(let text), .todo(let text):
         guard Router.safe(text) else { return "Проверьте текст записи." }
-        let saved = update {
-          $0.entries.insert(Entry(text: text, task: action == .todo(text)), at: 0)
-        }
+        let saved = await update(.upsert(Entry(text: text, task: action == .todo(text))))
         return saved ? "Сохранено в записях Jarvis." : "Не удалось сохранить запись."
       case .alarm, .timer, .cancelTimer, .reminder, .undatedReminder, .event:
         return await phone.executeAuthorized(action).message
@@ -732,6 +830,8 @@ extension Assistant {
         return offline
       }
       requests += 1
+      activeRequests += 1
+      defer { activeRequests -= 1 }
       do {
         let answer = try await provider.answer(.question(text, context: []), key: key, short: true)
         { _ in }

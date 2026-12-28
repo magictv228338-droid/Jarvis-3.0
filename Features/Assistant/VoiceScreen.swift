@@ -1,52 +1,127 @@
-import Combine
 import Foundation
 import SwiftUI
 
 private let stageBackground = Color(red: 4.0 / 255, green: 13.0 / 255, blue: 28.0 / 255)
 
-private struct VoiceOrb: View {
+private struct CanvasPainter: OrbPainter {
+  private var context: GraphicsContext
+  private var path = Path()
+
+  init?(_ context: GraphicsContext, _ size: CGSize) {
+    let side = min(size.width, size.height)
+    guard side > 0 else { return nil }
+    self.context = context
+    self.context.translateBy(x: (size.width - side) / 2, y: (size.height - side) / 2)
+    self.context.scaleBy(x: side, y: side)
+  }
+
+  mutating func begin(_ points: [CGPoint]) {
+    path = Path()
+    path.addLines(points)
+  }
+
+  mutating func ticks(_ points: [CGPoint]) {
+    path = Path()
+    for i in stride(from: 0, to: points.count, by: 2) {
+      path.move(to: points[i])
+      path.addLine(to: points[i + 1])
+    }
+  }
+
+  mutating func stroke(_ width: Double, _ rgb: Int, _ opacity: Double) {
+    let ink = Color(
+      .sRGB, red: Double((rgb >> 16) & 255) / 255,
+      green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255,
+      opacity: opacity)
+    context.stroke(
+      path, with: .color(ink),
+      style: StrokeStyle(lineWidth: CGFloat(width), lineCap: .round, lineJoin: .round))
+  }
+}
+
+// The dial lives outside TimelineView. Two paths replace up to 96 separate tick strokes.
+private struct DialLayer: View, Equatable {
+  let detail: OrbDetail
+  let tint: Int
+
+  var body: some View {
+    Canvas { context, size in
+      guard var painter = CanvasPainter(context, size) else { return }
+      let dial = OrbGeometry.dial(detail)
+      painter.begin(dial.rim)
+      painter.stroke(0.0014, 0x317DB0, 0.46)
+      painter.ticks(dial.minor)
+      painter.stroke(0.0016, 0x409EC6, 0.48)
+      painter.ticks(dial.major)
+      painter.stroke(0.0034, tint, 0.82)
+    }
+  }
+}
+
+private struct RibbonLayer: View, Equatable {
+  let schedule: OrbSchedule
+  let detail: OrbDetail
   let state: OrbState
   let level: Double
+  let time: Double
+
+  var body: some View {
+    Canvas { context, size in
+      guard var painter = CanvasPainter(context, size) else { return }
+      OrbGeometry.render(
+        schedule: schedule, detail: detail, state: state, level: level, time: time, into: &painter)
+    }
+  }
+}
+
+private struct VoiceOrb: View {
+  let model: Assistant
+  let state: OrbState
+  var preview = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.scenePhase) private var scenePhase
-  @State private var lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
   @State private var visible = false
 
   var body: some View {
-    let paused = !visible || scenePhase != .active || state == .paused || reduceMotion
-    TimelineView(.animation(minimumInterval: lowPower ? 1.0 / 12.0 : 1.0 / 24.0, paused: paused)) {
-      tick in
-      let time = paused ? 0.0 : tick.date.timeIntervalSinceReferenceDate
-      let energy = reduceMotion ? 0.0 : level
-      Canvas { context, size in
-        let side = min(size.width, size.height)
-        guard side > 0 else { return }
-        context.translateBy(x: (size.width - side) / 2, y: (size.height - side) / 2)
-        context.scaleBy(x: side, y: side)
-        for stroke in OrbGeometry.strokes(state: state, level: energy, time: time) {
-          var path = Path()
-          path.addLines(stroke.points)
-          let rgb = stroke.rgb
-          let ink = Color(
-            .sRGB, red: Double((rgb >> 16) & 255) / 255,
-            green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255,
-            opacity: stroke.opacity)
-          context.stroke(
-            path, with: .color(ink),
-            style: StrokeStyle(lineWidth: CGFloat(stroke.width), lineCap: .round, lineJoin: .round))
+    let policy = model.performance
+    let detail: OrbDetail = policy.mode == .maximum ? .full : policy.mode == .eco ? .minimal : .standard
+    let schedule = OrbSchedule.resolve(
+      visible: visible && (preview || model.circleVisible) && !policy.critical,
+      active: scenePhase == .active, reduceMotion: reduceMotion, state: state,
+      quiet: !preview && state == .listening && model.orbQuiet, fps: policy.fps)
+    let wantsLevel = state == .listening && schedule != .hidden && schedule != .still
+    ZStack {
+      Color.clear
+      if schedule != .hidden {
+        DialLayer(detail: detail, tint: state.tint).equatable()
+        if case .moving(let fps) = schedule {
+          TimelineView(.animation(minimumInterval: 1.0 / Double(fps))) { tick in
+            RibbonLayer(
+              schedule: schedule, detail: detail, state: state,
+              level: preview ? 0.62 : (wantsLevel ? model.level : 0),
+              time: tick.date.timeIntervalSinceReferenceDate)
+          }
+        } else {
+          RibbonLayer(schedule: .still, detail: detail, state: state, level: 0, time: 0).equatable()
         }
+      } else if policy.critical && scenePhase == .active {
+        Circle().stroke(Color.cyan.opacity(0.6), lineWidth: 1).padding(24)
       }
     }
     .aspectRatio(1, contentMode: .fit)
     .accessibilityHidden(true)
-    .scaleEffect(visible || reduceMotion ? 1 : 0.78)
-    .opacity(visible || reduceMotion ? 1 : 0)
-    .onAppear {
-      withAnimation(reduceMotion ? nil : .easeOut(duration: 0.23)) { visible = true }
+    .scaleEffect(visible || reduceMotion || !policy.animate ? 1 : 0.78)
+    .opacity(visible ? 1 : 0)
+    .onScrollVisibilityChange(threshold: 0.01) { isVisible in
+      let animate = isVisible && policy.animate && !reduceMotion
+      withAnimation(animate ? .easeOut(duration: 0.23) : nil) { visible = isVisible }
     }
-    .onDisappear { visible = false }
-    .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
-      lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    .onChange(of: wantsLevel, initial: true) { _, value in
+      if !preview { model.setOrbVisible(value) }
+    }
+    .onDisappear {
+      visible = false
+      if !preview { model.setOrbVisible(false) }
     }
   }
 }
@@ -116,6 +191,7 @@ struct VoiceDisplaySettings: View {
 }
 
 struct CirclePreview: View {
+  let model: Assistant
   @Environment(\.dismiss) private var dismiss
   @State private var state = OrbState.listening
   var body: some View {
@@ -130,7 +206,7 @@ struct CirclePreview: View {
       .padding()
       ScrollView {
         VStack(spacing: 18) {
-          VoiceOrb(state: state, level: 0.62).frame(maxWidth: 310)
+          VoiceOrb(model: model, state: state, preview: true).frame(maxWidth: 310)
           Picker("Состояние", selection: $state) {
             Text("Слушаю").tag(OrbState.listening)
             Text("Думаю").tag(OrbState.thinking)
@@ -230,9 +306,11 @@ struct VoiceScreen: View {
       ScrollView {
         VStack(spacing: 16) {
           Text("JARVIS").font(.caption.monospaced().bold()).tracking(5).foregroundStyle(.cyan)
-          VoiceOrb(state: state, level: model.microphone ? model.level : 0)
+          VoiceOrb(model: model, state: state)
             .frame(maxWidth: vertical == .compact || typeSize.isAccessibilitySize ? 172 : 310)
-            .transition(reduceMotion ? .identity : .scale(scale: 0.84).combined(with: .opacity))
+            .transition(
+              reduceMotion || !model.performance.animate ? .identity
+                : .scale(scale: 0.84).combined(with: .opacity))
           VoiceSessionStatus(model: model)
           if !model.question.isEmpty { Text(model.question).foregroundStyle(.secondary) }
           if !model.reply.isEmpty {

@@ -29,6 +29,7 @@ import SwiftUI
           Label("Настройки", systemImage: "slider.horizontal.3")
         }.tag(3)
       }
+      .modifier(DeviceEvents(model: model))
       .allowsHitTesting(!model.circleVisible)
       .accessibilityHidden(model.circleVisible)
       .overlay {
@@ -40,8 +41,11 @@ import SwiftUI
       .onOpenURL { url in activation.queue.handle(url) }
       .onChange(of: model.entriesRequest) { _, _ in tab = 2 }
       .onChange(of: tab) { _, value in if value != 0 { model.stop() } }
-      .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification))
-      { _ in
+      .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+        .receive(on: RunLoop.main))
+      { note in
+        let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
+        guard type != AVAudioSession.InterruptionType.ended.rawValue else { return }
         if model.busy || model.speaking || model.dialogue { model.stop() }
       }
       .onReceive(

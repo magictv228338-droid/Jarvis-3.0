@@ -16,6 +16,11 @@ enum KeyStore {
 }
 enum VoiceIssue: Error { case permission, unavailable, audio }
 @MainActor final class ShortSpeech {
+  var meterFPS = 0
+  var playbackStarted: (() -> Void)?
+  var microphoneActive = false
+  var sessionActive: Bool? = false
+  func purgeIdleResources() {}
   var outputChanged: ((VoiceOutput) -> Void)?
   var onInactive: (() -> Void)?
   var watchingChanged: ((Bool) -> Void)?
@@ -54,6 +59,7 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
       return false
     }
     guard !Self.synthesisUnavailable else { return false }
+    playbackStarted?()
     Self.playback.append(text)
     Self.complete = { [weak self] in
       self?.stopWatching()
@@ -70,21 +76,28 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
   }
 }
 @main struct ControllerTests {
+  @MainActor static func snapshot(_ assistant: Assistant) async throws -> Memory {
+    await assistant.flushHistory()
+    return try await assistant.store.snapshot()
+  }
   @MainActor static func main() async throws {
-    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: file) }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let file = folder.appendingPathComponent("memory-1.json")
+    defer { try? FileManager.default.removeItem(at: folder) }
     let local = GroqProvider { _ in fatalError("Unexpected network request") }
     let m = Assistant(provider: local, file: file)
     m.history = true
     m.draft = "Два плюс два"
     m.submit()
-    precondition(m.reply == "4" && m.memory.turns.count == 1)
+    let snapshotm87 = try await snapshot(m)
+    precondition(m.reply == "4" && snapshotm87.turns.count == 1)
     m.draft = "Заметка проверка"
     m.submit()
     let cancel = m.prompt!
     m.resolve(cancel, false)
     m.resolve(cancel, true)
-    precondition(m.memory.entries.isEmpty)
+    let snapshotm93 = try await snapshot(m)
+    precondition(snapshotm93.entries.isEmpty)
     m.draft = "Заметка молоко"
     m.submit()
     let yes = m.prompt!
@@ -92,9 +105,12 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
     m.resolve(yes, true)
     await Task.yield()
     try await wait(m)
-    precondition(m.memory.entries.count == 1)
+    let snapshotm101 = try await snapshot(m)
+    precondition(snapshotm101.entries.count == 1)
     let copy = Assistant(provider: local, file: file)
-    precondition(copy.memory == m.memory)
+    let snapshotcopy103 = try await snapshot(copy)
+    let snapshotm103 = try await snapshot(m)
+    precondition(snapshotcopy103 == snapshotm103)
     m.draft = "Покажи календарь"
     m.submit()
     let request = m.prompt!
@@ -115,17 +131,21 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
     m.history = false
     m.draft = "2+3"
     m.submit()
-    precondition(m.reply == "5" && m.memory.turns.count == 1)
+    let snapshotm124 = try await snapshot(m)
+    precondition(m.reply == "5" && snapshotm124.turns.count == 1)
     m.draft = "Запомни, что я люблю чай"
     m.submit()
     m.resolve(m.prompt!, true)
     try await wait(m)
-    precondition(Assistant(provider: local, file: file).memory.facts.map(\.text) == ["я люблю чай"])
+    let reopened = Assistant(provider: local, file: file)
+    let snapshotreopened130 = try await snapshot(reopened)
+    precondition(snapshotreopened130.facts.map(\.text) == ["я люблю чай"])
     m.draft = "Забудь всё"
     m.submit()
     precondition(m.prompt!.destructive)
     m.resolve(m.prompt!, false)
-    precondition(m.memory.facts.count == 1)
+    let snapshotm135 = try await snapshot(m)
+    precondition(snapshotm135.facts.count == 1)
     m.draft = "Прочитай память"
     m.submit()
     m.resolve(m.prompt!, true)
@@ -135,9 +155,8 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
     m.submit()
     m.resolve(m.prompt!, true)
     try await wait(m)
-    precondition(
-      m.memory.facts.isEmpty && m.memory.entries.map(\.text) == ["молоко"]
-        && m.memory.turns.count == 1)
+    let snapshotm145 = try await snapshot(m)
+    precondition(snapshotm145.facts.isEmpty && snapshotm145.entries.map(\.text) == ["молоко"] && snapshotm145.turns.count == 1)
     let prior = Phone.calls
     m.cloud = true
     m.hasKey = true
@@ -182,7 +201,44 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
     try await testVoice(file)
     try await testVoiceDisplay(file)
     try await testSystemPhrase()
+    try await stress(file)
     print("Controller integration OK")
+  }
+  @MainActor static func stress(_ file: URL) async throws {
+    let local = GroqProvider { _ in fatalError("Unexpected network request") }
+    ShortSpeech.simulated = true
+    defer { ShortSpeech.simulated = false }
+    weak var weakController: Assistant?
+    do {
+      let m = Assistant(provider: local, file: file)
+      weakController = m
+      m.history = false
+      for _ in 0..<100 {
+        m.draft = "Два плюс два"
+        m.submit()
+        precondition(m.reply == "4" && m.requests == 0)
+        m.listen()
+        try await until { m.microphone }
+        let stale = ShortSpeech.recognized!
+        m.stop()
+        stale("Вопрос пример", true)
+        precondition(!m.microphone && !m.voiceActive && m.prompt == nil && !m.busy)
+      }
+      m.cloud = true
+      m.readAloud = true
+      m.startDialogue()
+      m.resolve(m.prompt!, true)
+      for _ in 0..<20 {
+        try await until { m.microphone }
+        ShortSpeech.recognized!("Два плюс два", true)
+        precondition(m.speaking && m.dialogue && m.reply == "4")
+        ShortSpeech.complete!()
+      }
+      m.stop()
+      m.purgeCaches()
+    }
+    try await until { weakController == nil }
+    print("Stress OK: 100 local commands, 100 voice cycles, 20 dialogue turns, released")
   }
   @MainActor static func testTools(_ file: URL) async throws {
     let stub = GroqProvider { request in
@@ -209,7 +265,8 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
     let m = Assistant(provider: stub, file: file)
     precondition(!m.cloud)
     m.cloud = true
-    let before = m.memory.entries
+    let snapshotm217 = try await snapshot(m)
+    let before = snapshotm217.entries
     for yes in [false, true] {
       m.draft = "Вопрос сохрани текст Тест"
       m.submit()
@@ -218,16 +275,19 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
       m.resolve(first, true)
       m.resolve(first, true)
       try await wait(m)
-      precondition(m.memory.entries == before)
+      let snapshotm226 = try await snapshot(m)
+      precondition(snapshotm226.entries == before)
       let second = m.prompt!
       precondition(second.text.contains("Предложение Groq") && second.text.contains("Тест"))
       m.resolve(second, yes)
       m.resolve(second, true)
       try await wait(m)
-      precondition(m.memory.entries.count == before.count + (yes ? 1 : 0))
+      let snapshotm232 = try await snapshot(m)
+      precondition(snapshotm232.entries.count == before.count + (yes ? 1 : 0))
       precondition(m.canReport == yes)
     }
-    precondition(m.requests == 2 && m.memory.entries.first?.text == "Тест")
+    let snapshotm235 = try await snapshot(m)
+    precondition(m.requests == 2 && snapshotm235.entries.first?.text == "Тест")
     m.reportResult()
     m.resolve(m.prompt!, false)
     precondition(m.requests == 2)
@@ -368,10 +428,12 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
     ShortSpeech.recognized!("Заметка проверка", true)
     precondition(next.voiceOnly && next.prompt != nil)
     let ticket = next.prompt!
-    let notes = next.memory.entries
+    let snapshotnext376 = try await snapshot(next)
+    let notes = snapshotnext376.entries
     next.updateRoute(.speaker, disconnected: true)
     next.resolve(ticket, true)
-    precondition(next.prompt == nil && !next.voiceActive && next.memory.entries == notes)
+    let snapshotnext379 = try await snapshot(next)
+    precondition(next.prompt == nil && !next.voiceActive && snapshotnext379.entries == notes)
     next.cloud = true
     next.startDialogue()
     precondition(!next.voiceActive)
@@ -393,8 +455,9 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
     precondition(next.requests == 0)
   }
   @MainActor static func testSystemPhrase() async throws {
-    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    defer { try? FileManager.default.removeItem(at: file) }
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let file = folder.appendingPathComponent("memory-1.json")
+    defer { try? FileManager.default.removeItem(at: folder) }
     let startCount = ShortSpeech.starts
     let utterances = ShortSpeech.playback
     let prior = Phone.calls
@@ -432,11 +495,13 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
         preconditionFailure("An unanswered system confirmation must fail closed")
       } catch is CancellationError {}
     }
-    precondition(m.memory.entries.isEmpty && m.requests == 0 && Phone.calls == prior)
+    let snapshotm441 = try await snapshot(m)
+    precondition(snapshotm441.entries.isEmpty && m.requests == 0 && Phone.calls == prior)
     var prompts = [String]()
     let save = try await m.systemReply(to: "Заметка купить хлеб") { prompts.append($0) }
     precondition(prompts.count == 1 && prompts[0].contains("купить хлеб"))
-    precondition(save.contains("Сохранено") && m.memory.entries.map(\.text) == ["купить хлеб"])
+    let snapshotm445 = try await snapshot(m)
+    precondition(save.contains("Сохранено") && snapshotm445.entries.map(\.text) == ["купить хлеб"])
     let alarm = try await m.systemReply(to: "Таймер на 5 минут") { prompts.append($0) }
     precondition(
       alarm == "Нет разрешения." && prompts.count == 2 && Phone.calls == prior + [.timer(300)])
@@ -446,7 +511,8 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
     let ai = try await m.systemReply(to: "Вопрос зачем компас") { prompts.append($0) }
     precondition(prompts.count == 3 && prompts[2].contains("зачем компас"))
     precondition(ai == "Для ориентации." && m.requests == 1)
-    precondition(m.memory.turns.isEmpty && m.draft == "Не меняй черновик" && m.reply == baseline)
+    let snapshotm455 = try await snapshot(m)
+    precondition(snapshotm455.turns.isEmpty && m.draft == "Не меняй черновик" && m.reply == baseline)
     precondition(
       ShortSpeech.starts == startCount && ShortSpeech.playback == utterances && !m.voiceActive)
     let quota = Assistant(provider: GroqProvider { _ in throw ServiceError.quota }, file: file)
