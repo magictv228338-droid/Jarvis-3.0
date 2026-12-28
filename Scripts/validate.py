@@ -39,3 +39,13 @@ reply = (root / "Features/Assistant/Assistant.swift").read_text().split("func sy
 for forbidden in ("UIApplication.shared", ".open(", "short.", "capture()", "listen()", "queueSpeech(", "Activation.shared"):
     assert forbidden not in reply
 print("Background phrase entry point OK")
+# Xcode compiles the single-size icon for the iPhone app in both configurations.
+import json, struct
+assert raw.count("ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;") == 2
+icons = root / "App/Assets.xcassets/AppIcon.appiconset"
+[icon] = json.loads((icons / "Contents.json").read_text())["images"]
+assert icon["platform"] == "ios" and icon["size"] == "1024x1024"
+png = (icons / icon["filename"]).read_bytes()
+assert png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+assert struct.unpack(">IIBB", png[16:26]) == (1024, 1024, 8, 2)
+print("iPhone icon 1024x1024 RGB OK")

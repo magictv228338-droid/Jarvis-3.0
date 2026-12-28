@@ -129,6 +129,7 @@ struct Router {
       return .answer(now.local)
     default: break
     }
+    if let calculation = LocalCalculations.parse(s) { return calculation }
     if let tool = LocalTool.identify(line, lower: s) { return tool }
     if let bridge = Self.bridge(line, lower: s) { return bridge }
     if let result = arithmetic(s) { return result }

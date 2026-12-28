@@ -415,6 +415,8 @@ enum VoiceIssue: Error { case permission, unavailable, audio }
     m.draft = "Не меняй черновик"
     let baseline = m.reply
     let compute = try await m.systemReply(to: "Джарвис, два плюс два") { _ in fatalError() }
+    let converted = try await m.systemReply(to: "Джарвис, 1,5 км в метры") { _ in fatalError() }
+    precondition(converted == "1500 м")
     precondition(compute == "4")
     for phrase in [
       "Открой Twitch", "Прочитай память", "Календарь", "Давай поговорим", "Покажи команды",

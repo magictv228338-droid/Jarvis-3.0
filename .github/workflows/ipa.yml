@@ -1,22 +1,35 @@
 name: Jarvis iPhone IPA
 on:
   workflow_dispatch:
+    inputs:
+      compatible_mac:
+        description: Use standard macOS 15 with Xcode 26.3
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: jarvis-iphone
+  group: jarvis-iphone-${{ inputs.compatible_mac }}
   cancel-in-progress: false
 
 jobs:
   ios:
     if: github.event.repository.visibility == 'public' && github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
-    runs-on: macos-26
+    runs-on: ${{ inputs.compatible_mac && 'macos-15' || 'macos-26' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Run tests and build unsigned iPhone app
+      - name: Select Xcode 26.3 on macOS 15
+        if: inputs.compatible_mac
+        shell: bash
+        run: |
+          test -d /Applications/Xcode_26.3.app/Contents/Developer
+          echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+      - name: Run core tests and build unsigned iPhone app
+        env:
+          JARVIS_SEPARATE_UI: '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -41,3 +54,6 @@ jobs:
           if-no-files-found: error
           archive: false
           retention-days: 1
+      - name: Run required iPhone 16 interface tests
+        shell: bash
+        run: python3 -B Scripts/simulator_tests.py
