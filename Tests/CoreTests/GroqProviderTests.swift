@@ -7,7 +7,7 @@ import XCTest
 #endif
 
 // Private in-process responder. No real key, endpoint, or network in the transport test.
-private final class StubHTTP: URLProtocol, @unchecked Sendable {
+private final class StubHTTP: URLProtocol {
   override class func canInit(with request: URLRequest) -> Bool { true }
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func stopLoading() {}
