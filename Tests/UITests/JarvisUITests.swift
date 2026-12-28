@@ -41,14 +41,27 @@ final class JarvisUITests: XCTestCase {
 
     let preview = app.buttons["previewCircle"]
     scrollToRow(preview, in: app)
-    XCTAssertTrue(preview.waitForExistence(timeout: 3))
-    preview.tap()
+    let info = app.staticTexts["circlePreviewInfo"]
     let close = app.buttons["closeCircle"]
-    XCTAssertTrue(close.waitForExistence(timeout: 4))
-    XCTAssertFalse(app.alerts.firstMatch.exists)
-    close.tap()
-    XCTAssertTrue(close.waitForNonExistence(timeout: 4))
-    XCTAssertTrue(app.buttons[selected].isSelected)
+    // Reopen the same sheet after dismissal to catch stale presentation state.
+    for _ in 0..<2 {
+      XCTAssertTrue(preview.waitForExistence(timeout: 3))
+      XCTAssertTrue(preview.isHittable)
+      preview.tap()
+      guard info.waitForExistence(timeout: 4) else {
+        return XCTFail("После нажатия не открылся предпросмотр круга")
+      }
+      XCTAssertEqual(info.label, "Предпросмотр без микрофона и сети.")
+      guard close.waitForExistence(timeout: 4) else {
+        return XCTFail("Предпросмотр открыт, кнопка закрытия недоступна")
+      }
+      XCTAssertTrue(close.isHittable)
+      XCTAssertFalse(app.alerts.firstMatch.exists)
+      close.tap()
+      XCTAssertTrue(close.waitForNonExistence(timeout: 4))
+      XCTAssertTrue(info.waitForNonExistence(timeout: 4))
+      XCTAssertTrue(app.buttons[selected].isSelected)
+    }
 
     app.terminate()
     app.launch()

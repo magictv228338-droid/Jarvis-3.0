@@ -53,7 +53,7 @@ private struct VoiceOrb: View {
 
 struct VoiceDisplaySettings: View {
   @Bindable var model: Assistant
-  @State private var preview = false
+  let showPreview: () -> Void
   var body: some View {
     Section {
       ForEach(VoiceDisplayMode.allCases, id: \.rawValue) { mode in
@@ -74,7 +74,7 @@ struct VoiceDisplaySettings: View {
         .accessibilityIdentifier("voiceMode." + mode.rawValue)
       }
       Button {
-        preview = true
+        showPreview()
       } label: {
         Label("Посмотреть круг", systemImage: "waveform.circle")
       }.accessibilityIdentifier("previewCircle")
@@ -112,15 +112,22 @@ struct VoiceDisplaySettings: View {
         }
       }
     }
-    .sheet(isPresented: $preview) { CirclePreview() }
   }
 }
 
-private struct CirclePreview: View {
+struct CirclePreview: View {
   @Environment(\.dismiss) private var dismiss
   @State private var state = OrbState.listening
   var body: some View {
-    NavigationStack {
+    VStack(spacing: 0) {
+      HStack {
+        Text("Голосовой круг").font(.headline).accessibilityAddTraits(.isHeader)
+        Spacer()
+        Button("Закрыть") { dismiss() }
+          .buttonStyle(.bordered)
+          .accessibilityIdentifier("closeCircle")
+      }
+      .padding()
       ScrollView {
         VStack(spacing: 18) {
           VoiceOrb(state: state, level: 0.62).frame(maxWidth: 310)
@@ -131,17 +138,11 @@ private struct CirclePreview: View {
           }.pickerStyle(.menu)
           Text("Предпросмотр без микрофона и сети.")
             .font(.callout).foregroundStyle(.secondary)
+            .accessibilityIdentifier("circlePreviewInfo")
         }.frame(maxWidth: .infinity).padding()
       }
-      .background(stageBackground.ignoresSafeArea())
-      .navigationTitle("Голосовой круг")
-      .navigationBarTitleDisplayMode(.inline)
-      .toolbar {
-        ToolbarItem(placement: .confirmationAction) {
-          Button("Закрыть") { dismiss() }.accessibilityIdentifier("closeCircle")
-        }
-      }
     }
+    .background(stageBackground.ignoresSafeArea())
     .preferredColorScheme(.dark)
   }
 }

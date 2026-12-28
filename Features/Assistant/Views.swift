@@ -239,13 +239,14 @@ struct SettingsView: View {
   @Environment(\.scenePhase) private var phase
   @State private var permissions = [String]()
   @State private var key = ""
+  @State private var previewingCircle = false
   @State private var exporting = false
   @State private var importing = false
   @State private var backup: Backup?
   var body: some View {
     NavigationStack {
       Form {
-        VoiceDisplaySettings(model: model)
+        VoiceDisplaySettings(model: model) { previewingCircle = true }
         groqSettings
         Section("Речь на устройстве") {
           Toggle("Озвучивать голосовые ответы", isOn: $model.readAloud)
@@ -334,6 +335,8 @@ struct SettingsView: View {
           } catch { model.notice = "Не удалось прочитать файл Jarvis." }
         }
     }
+    // Present from the persistent settings screen, outside the lazy Form rows.
+    .sheet(isPresented: $previewingCircle) { CirclePreview() }
   }
 
   private var groqSettings: some View {
