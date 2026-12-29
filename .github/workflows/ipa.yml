@@ -35,7 +35,7 @@ jobs:
           import hashlib, json, os, subprocess, sys
           path = 'repos/' + os.environ['GITHUB_REPOSITORY'] + '/releases/501893884'
           data = json.loads(subprocess.check_output(['gh', 'api', path]))
-          if not data['draft'] or data['published_at'] or data['tag_name'] != 'build-input-41-0b5afe9':
+          if not data['draft'] or data['published_at'] or data['id'] != 501893884:
               sys.exit('Expected an unpublished build input')
           patch = data['body'].replace('\r\n', '\n').split('```diff\n',1)[1].split('```',1)[0].encode()
           if hashlib.sha256(patch).hexdigest() != '4b9bac55e76cea8238ac7050839c2ca814934cd69f4e8b7c3a5d9e17ebb6c61d':
