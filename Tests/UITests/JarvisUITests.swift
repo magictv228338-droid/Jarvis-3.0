@@ -83,15 +83,15 @@ final class JarvisUITests: XCTestCase {
     let settings = app.tabBars.buttons["Настройки"]
     XCTAssertTrue(settings.waitForExistence(timeout: 8))
     settings.tap()
-    let freePlan = app.descendants(matching: .any)
-      .matching(NSPredicate(format: "label CONTAINS[c] %@", "Free Plan")).firstMatch
+    XCTAssertTrue(app.buttons["voiceMode.voiceOnly"].waitForExistence(timeout: 8))
+    let freePlan = app.staticTexts["groqPlan"]
     scrollToRow(freePlan, in: app)
     XCTAssertTrue(freePlan.waitForExistence(timeout: 4))
-    let warning = app.staticTexts.matching(
-      NSPredicate(format: "label CONTAINS %@", "На платном тарифе Groq может списать деньги")
-    ).firstMatch
+    XCTAssertEqual(freePlan.label, "Groq • только Free Plan")
+    let warning = app.staticTexts["groqWarning"]
     scrollToRow(warning, in: app)
     XCTAssertTrue(warning.waitForExistence(timeout: 3))
+    XCTAssertTrue(warning.label.contains("На платном тарифе Groq может списать деньги"))
     let key = app.secureTextFields["groqKey"]
     scrollToRow(key, in: app)
     XCTAssertTrue(key.waitForExistence(timeout: 3))

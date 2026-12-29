@@ -259,8 +259,6 @@ struct Backup: FileDocument {
 struct SettingsView: View {
   @Bindable var model: Assistant
   @Environment(\.scenePhase) private var phase
-  @State private var voices = [AVSpeechSynthesisVoice]()
-  @State private var permissions = [String]()
   @State private var key = ""
   @State private var previewingCircle = false
   @State private var exporting = false
@@ -281,15 +279,7 @@ struct SettingsView: View {
         groqSettings
         Section("Речь на устройстве") {
           Toggle("Озвучивать голосовые ответы", isOn: $model.readAloud)
-          Picker("Голос", selection: $model.voice) {
-            Text("Системный").tag("")
-            ForEach(
-              voices,
-              id: \.identifier
-            ) { voice in
-              Text(voice.name).tag(voice.identifier)
-            }
-          }
+          NavigationLink("Голос") { VoiceSelection(model: model) }
           Text(
             "В самом Jarvis распознавание и озвучка выполняются на iPhone. Если локальное распознавание недоступно, введите текст. В режиме «Диалог» Groq получает текст облачных вопросов."
           ).font(.footnote)
@@ -330,21 +320,12 @@ struct SettingsView: View {
         }
         Section("Диагностика") {
           Text("iOS " + UIDevice.current.systemVersion)
-          ForEach(permissions, id: \.self) { Text($0) }
-          Button("Разрешения в iOS") {
-            UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
-          }
+          NavigationLink("Разрешения") { PermissionDetails() }
           ForEach(model.audit.indices, id: \.self) { i in Text(model.audit[i]) }
         }
       }.navigationTitle("Настройки")
-        .onAppear {
-          refreshPermissions()
-          voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("ru") }
-        }
-        .onChange(of: phase) { _, state in
-          if state == .active { refreshPermissions() } else { key = "" }
-        }
-        .onDisappear { key = ""; voices = [] }
+        .onChange(of: phase) { _, state in if state != .active { key = "" } }
+        .onDisappear { key = "" }
         .fileExporter(
           isPresented: $exporting, document: backup, contentType: .json,
           defaultFilename: "Jarvis-memory"
@@ -372,12 +353,13 @@ struct SettingsView: View {
   }
 
   private var groqSettings: some View {
-    Section("Groq • только Free Plan") {
+    Section {
+      Text("Groq • только Free Plan").font(.headline).accessibilityIdentifier("groqPlan")
       Text(GroqConfig.model).font(.footnote.monospaced())
       Text(
         "Проверьте тариф организации, которой принадлежит ключ. Jarvis не может определить его автоматически. На платном тарифе Groq может списать деньги. Не включайте доступ, если тариф неизвестен или платный."
       )
-      .font(.footnote)
+      .font(.footnote).accessibilityIdentifier("groqWarning")
       Link(
         "Проверить тариф в Groq Console",
         destination: URL(string: "https://console.groq.com/settings/billing/manage")!)
@@ -448,6 +430,42 @@ struct SettingsView: View {
       model.notice =
         value == nil ? "Не удалось удалить ключ Groq." : "Не удалось записать ключ Groq."
     }
+  }
+
+}
+
+// Enumerating voices and asking system services about permissions may block on
+// first use. Neither service is needed to render the settings or use local text.
+private struct VoiceSelection: View {
+  @Bindable var model: Assistant
+  @State private var voices = [AVSpeechSynthesisVoice]()
+  var body: some View {
+    Form {
+      Picker("Голос", selection: $model.voice) {
+        Text("Системный").tag("")
+        ForEach(voices, id: \.identifier) { voice in
+          Text(voice.name).tag(voice.identifier)
+        }
+      }.pickerStyle(.inline)
+    }
+    .navigationTitle("Голос")
+    .task { voices = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("ru") } }
+  }
+}
+
+private struct PermissionDetails: View {
+  @Environment(\.scenePhase) private var phase
+  @State private var permissions = [String]()
+  var body: some View {
+    List {
+      ForEach(permissions, id: \.self) { Text($0) }
+      Button("Разрешения в iOS") {
+        UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
+      }
+    }.navigationTitle("Разрешения")
+      .onChange(of: phase, initial: true) { _, state in
+        if state == .active { refreshPermissions() }
+      }
   }
 
   private func refreshPermissions() {
