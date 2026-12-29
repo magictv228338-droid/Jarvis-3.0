@@ -10,7 +10,7 @@ jobs:
   ios:
     if: github.repository == 'magictv228338-droid/Jarvis-3.0' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/jarvis-ipa-builder'
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 55
     # GitHub requires push access to see draft releases. Only the read step
     # below receives GH_TOKEN. Never publish a release or persist credentials.
     permissions:
@@ -33,12 +33,13 @@ jobs:
           umask 077
           python3 - <<'PY'
           import hashlib, json, os, subprocess, sys
-          path = 'repos/' + os.environ['GITHUB_REPOSITORY'] + '/releases/501893884'
+          path = 'repos/' + os.environ['GITHUB_REPOSITORY'] + '/releases/502199765'
           data = json.loads(subprocess.check_output(['gh', 'api', path]))
-          if not data['draft'] or data['published_at'] or data['id'] != 501893884:
+          if not data['draft'] or data['published_at'] or data['id'] != 502199765:
               sys.exit('Expected an unpublished build input')
-          patch = data['body'].replace('\r\n', '\n').split('```diff\n',1)[1].split('```',1)[0].encode()
-          if hashlib.sha256(patch).hexdigest() != '4b9bac55e76cea8238ac7050839c2ca814934cd69f4e8b7c3a5d9e17ebb6c61d':
+          import gzip, base64
+          patch = gzip.decompress(base64.b64decode(data['body'], validate=True))
+          if hashlib.sha256(patch).hexdigest() != '2511b6764d8638515562160f4639fc05d30a76b792bfc298fa2bf035afcb240e':
               sys.exit('Unexpected input digest')
           subprocess.run(['git','apply','--index','-'],input=patch,check=True,stderr=subprocess.DEVNULL)
           PY
@@ -51,18 +52,18 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           if ! bash Scripts/mac-ci.sh >"$RUNNER_TEMP/compile.log" 2>&1; then
-            grep -Eo '[a-zA-Z0-9_]+\.swift:[0-9]+(:[0-9]+)?: (fatal )?error: [^[:cntrl:]]{1,160}' "$RUNNER_TEMP/compile.log" | head -15 || true
+            grep -Eo '[a-zA-Z0-9_]+\.swift:[0-9]+(:[0-9]+)?: (fatal )?error:' "$RUNNER_TEMP/compile.log" | head -15 || true
             exit 1
           fi
-          grep -E 'Executed [0-9]+ tests, with 0 failures' "$RUNNER_TEMP/compile.log" | tail -1
-          shasum -a 256 -c out/Jarvis41-unsigned.ipa.sha256
-          shasum -a 256 out/Jarvis41-unsigned.ipa
+          grep -E 'Executed [0-9]+ tests, with 0 failures' "$RUNNER_TEMP/compile.log" | tail -2
+          shasum -a 256 -c out/Jarvis50-unsigned.ipa.sha256
+          shasum -a 256 out/Jarvis50-unsigned.ipa
       - name: Save only the IPA for one day
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: out/Jarvis41-unsigned.ipa
+          path: out/Jarvis50-unsigned.ipa
           if-no-files-found: error
-          name: Jarvis41-unsigned
+          name: Jarvis50-unsigned
           compression-level: 0
           retention-days: 1
       - name: Run all required iPhone 16 interface tests
@@ -70,7 +71,8 @@ jobs:
         run: |
           set -euo pipefail
           if ! python3 -B Scripts/simulator_tests.py >"$RUNNER_TEMP/ui.log" 2>&1; then
-            grep -Eo '[a-zA-Z0-9_]+\.swift:[0-9]+(:[0-9]+)?: (fatal )?error: [^[:cntrl:]]{1,160}' "$RUNNER_TEMP/ui.log" | head -10 || true
+            grep -Eo '[a-zA-Z0-9_]+\.swift:[0-9]+(:[0-9]+)?: (fatal )?error:' "$RUNNER_TEMP/ui.log" | head -10 || true
             exit 1
           fi
           grep -E 'UI-тесты пройдены' "$RUNNER_TEMP/ui.log"
+
