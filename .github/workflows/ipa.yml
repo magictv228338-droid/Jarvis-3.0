@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
 permissions: {}
 concurrency:
-  group: jarvis-review-ipa-b5
+  group: jarvis-review-ipa-b6
   cancel-in-progress: false
 
 jobs:
@@ -33,13 +33,13 @@ jobs:
           umask 077
           python3 - <<'PY'
           import hashlib, json, os, subprocess, sys
-          path = 'repos/' + os.environ['GITHUB_REPOSITORY'] + '/releases/502217922'
+          path = 'repos/' + os.environ['GITHUB_REPOSITORY'] + '/releases/502642941'
           data = json.loads(subprocess.check_output(['gh', 'api', path]))
-          if not data['draft'] or data['published_at'] or data['id'] != 502217922:
+          if not data['draft'] or data['published_at'] or data['id'] != 502642941:
               sys.exit('Expected an unpublished build input')
           import gzip, base64
           patch = gzip.decompress(base64.b64decode(data['body'], validate=True))
-          if hashlib.sha256(patch).hexdigest() != '9be229f6c9d663cd82aacc117d4efd7cb9bb4f7c4c3695e11d2e692b27c369f8':
+          if hashlib.sha256(patch).hexdigest() != 'cd8e70e1f051a9fbff228cab7835509174b3ff5d982ff24460f40c326e095b6e':
               sys.exit('Unexpected input digest')
           subprocess.run(['git','apply','--index','-'],input=patch,check=True,stderr=subprocess.DEVNULL)
           PY
